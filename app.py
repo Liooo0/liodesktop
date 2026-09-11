@@ -27,6 +27,44 @@ def pick_port():
     return port
 
 
+MIN_VISIBLE = 120   # 窗口至少要留这么多像素在屏幕内,否则用户点不到
+
+
+def valid_position(x, y, w, h, screen_w, screen_h):
+    """判断恢复的窗口位置是否可用（纯函数，便于单测）。
+
+    ⚠️ 历史 bug：配置里存过 y=-376（窗口整个跑到屏幕上边之外），
+    下次启动用户看不到窗口、以为程序坏了。所以恢复前必须校验，
+    不可用就返回 None,交给 pywebview 默认居中。
+    """
+    if x is None or y is None:
+        return None, None
+    try:
+        x, y, w, h = float(x), float(y), float(w), float(h)
+        screen_w, screen_h = float(screen_w), float(screen_h)
+    except (TypeError, ValueError):
+        return None, None
+    if screen_w <= 0 or screen_h <= 0:
+        return None, None
+    # 水平方向：至少留 MIN_VISIBLE 在屏内
+    if x < -(w - MIN_VISIBLE) or x > screen_w - MIN_VISIBLE:
+        return None, None
+    # 垂直方向：标题栏不能被推到屏幕上方之外，底部也要留出可见区
+    if y < 0 or y > screen_h - MIN_VISIBLE:
+        return None, None
+    return int(x), int(y)
+
+
+def screen_size():
+    """主屏可用尺寸（拿不到返回 (0, 0)，调用方会退回居中）。"""
+    try:
+        from AppKit import NSScreen
+        f = NSScreen.mainScreen().visibleFrame()
+        return float(f.size.width), float(f.size.height)
+    except Exception:
+        return 0.0, 0.0
+
+
 def wait_health(port, timeout=20):
     """轮询内核 /health,就绪返回 True。"""
     for _ in range(timeout * 5):
@@ -53,10 +91,16 @@ def main():
 
     # 窗口状态记忆(位置/大小恢复)
     ws = config.get("window", {}) or {}
+    sw, sh = screen_size()
+    wx, wy = valid_position(ws.get("x"), ws.get("y"),
+                            ws.get("width", 1080), ws.get("height", 720), sw, sh)
+    if wx is None and ws.get("x") is not None:
+        log.warning(f"恢复的窗口位置不可用(x={ws.get('x')}, y={ws.get('y')}, "
+                    f"屏幕 {sw}x{sh}) → 退回居中显示")
     w = webview.create_window("LioDesktop · AI 资讯雷达",
                               f"http://127.0.0.1:{port}",
                               width=ws.get("width", 1080), height=ws.get("height", 720),
-                              x=ws.get("x"), y=ws.get("y"),
+                              x=wx, y=wy,
                               min_size=(860, 600))
 
     # 关窗=隐藏 + 记忆窗口状态(托盘退出才真退出)

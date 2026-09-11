@@ -45,6 +45,22 @@ sm.register("llm", check=llm.health)
 
 UI_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui")
 
+LEGACY_KEY_PATH = ("deepseek", "api_key")
+
+
+def active_provider_cfg() -> dict:
+    """取当前供应商的配置。
+
+    ⚠️ 单一事实源是 config["providers"][<active>] —— LLMProvider.ask() 读的就是这里。
+    config["deepseek"]["api_key"] 是历史位置，只作兜底读取（老配置文件可能只写了那边）。
+    """
+    providers = config.get("providers", {}) or {}
+    name = config.get("active_provider") or "deepseek"
+    prov = providers.get(name) or {}
+    if not prov and "deepseek" in providers:
+        prov = providers["deepseek"]
+    return prov
+
 
 def _map_error(e):
     """把适配层异常(RuntimeError 前缀 / AppError)映射为统一错误响应。"""
@@ -171,26 +187,45 @@ def providers_test():
 @app.route("/api/history")
 def history():
     kind = request.args.get("kind", "verify")
-    rows = db_query(kind, limit=min(int(request.args.get("limit", "10")), 50))
+    try:
+        limit = int(request.args.get("limit", "10"))
+    except ValueError:
+        return to_error_response(ValidationError("limit 必须是数字"))
+    if limit < 1:
+        limit = 1  # 负数在 SQLite 中等于无上限,钳制到最小 1
+    rows = db_query(kind, limit=min(limit, 50))
     return jsonify({"ok": True, "items": rows})
 
 @app.route("/api/config", methods=["GET", "POST"])
 def cfg():
     if request.method == "GET":
-        # 不回传完整 key,只给掩码
-        key = config.get("deepseek", {}).get("api_key", "")
+        # 不回传完整 key,只给掩码。
+        # ⚠️ key 存在 provider 层（ask() 读那里），必须从这里读,否则设置页永远显示"未配置"。
+        prov = active_provider_cfg()
+        legacy = (config.get("deepseek", {}) or {}).get("api_key", "")
+        key = prov.get("api_key") or legacy
         masked = (key[:4] + "..." + key[-4:]) if len(key) > 8 else ""
         return jsonify({"deepseek_configured": bool(key), "key_masked": masked,
                         "theme": config.get("theme")})
     body = request.json or {}
-    if "api_key" in body and body["api_key"]:
-        cfg_d = config.get("deepseek", {})
-        cfg_d["api_key"] = body["api_key"].strip()
-        config.set("deepseek", cfg_d)
+    new_key = (body.get("api_key") or "").strip()
+    if new_key:
+        # ⚠️ 写到 provider 层（单一事实源），否则 key 存了但聊天仍报"未配置 API"。
+        name = config.get("active_provider") or "deepseek"
+        prov = (config.get("providers", {}) or {}).get(name, {}) or {}
+        llm.upsert(name,
+                   prov.get("base_url", "https://api.deepseek.com"),
+                   new_key,
+                   prov.get("model", "deepseek-chat"))
+        if not config.get("active_provider"):
+            llm.set_active(name)
+        # 同步历史位置,兼容仍读 deepseek.api_key 的老代码路径
+        config.update_deepseek(new_key)
     if "theme" in body:
         config.set("theme", body["theme"])
     config.set("first_run", False)
     return jsonify({"ok": True})
+
 
 @app.route("/")
 def index():
