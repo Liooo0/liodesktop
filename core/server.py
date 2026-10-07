@@ -321,6 +321,19 @@ def providers_test():
         return jsonify({"ok": False, "error": f"网络错误: {e.reason}"})
 
 
+@app.route("/api/client-error", methods=["POST"])
+def client_error():
+    """前端未捕获异常上报: 写进 error.log, 现场排障时前端后端一份日志看全。
+
+    永远返回 ok, 上报本身绝不能变成新的错误源。
+    """
+    body = request.json or {}
+    kind = str(body.get("kind") or "unknown")[:40]
+    detail = str(body.get("detail") or "")[:1000]
+    log.error("frontend %s: %s", kind, detail)
+    return jsonify({"ok": True})
+
+
 @app.route("/api/history")
 def history():
     kind = request.args.get("kind", "verify")
