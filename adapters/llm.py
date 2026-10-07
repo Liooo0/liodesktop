@@ -48,7 +48,8 @@ class LLMProvider(Adapter):
     def set_active(self, name):
         self.config.set("active_provider", name)
 
-    def ask(self, question, system=None, temperature=0.3, max_tokens=800):
+    def ask(self, question, system=None, temperature=0.3, max_tokens=800, model=None):
+        """model 显式指定则覆盖供应商默认模型(核验台的深度分析会传 Pro 档)。"""
         p = self.active()
         if not p:
             raise RuntimeError("auth: 未配置任何 API,请到设置页配置")
@@ -57,7 +58,7 @@ class LLMProvider(Adapter):
         base = p["base_url"].rstrip("/")
         url = base + "/chat/completions"
         payload = json.dumps({
-            "model": p.get("model", "deepseek-v4-flash"),
+            "model": (model or "").strip() or p.get("model") or "deepseek-v4-flash",
             "messages": [
                 {"role": "system", "content": system or "你是 LioDesktop 的 AI 助手,回答简洁准确,用中文。"},
                 {"role": "user", "content": question},

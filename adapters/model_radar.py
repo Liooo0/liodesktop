@@ -1,42 +1,49 @@
-"""模型情报雷达: HuggingFace 新模型追踪 + 消息真伪核验(证据收集→LLM评级)"""
+"""模型情报雷达: HuggingFace 新模型追踪 + 消息真伪核验(证据收集→LLM评级)
+
+网络走 adapters/net.SmartHttp: 配置代理 → 环境变量 → 本机 7890 探测 → 直连,
+代理不可用时自动无缝回退直连。
+"""
+import datetime
 import json
 import re
+import urllib.error
 import urllib.parse
-import urllib.request
 
 from .base import Adapter
+from .net import SmartHttp
 
 
 class ModelRadar(Adapter):
     name = "models"
 
-    def __init__(self, proxy="http://127.0.0.1:7890"):
-        self.proxy = proxy
+    def __init__(self, proxy=None, proxy_provider=None):
+        self._fixed_proxy = proxy
+        self._provider = proxy_provider
+        self.http = SmartHttp(proxy_provider=self._config_proxy)
 
-    def _opener(self):
-        handlers = []
-        if self.proxy:
-            handlers.append(urllib.request.ProxyHandler({"http": self.proxy, "https": self.proxy}))
-        return urllib.request.build_opener(*handlers)
+    def _config_proxy(self):
+        if self._fixed_proxy is not None:
+            return self._fixed_proxy
+        if self._provider:
+            return self._provider() or ""
+        return ""
 
     def health(self) -> bool:
         try:
-            with self._opener().open("https://huggingface.co/api/models?limit=1", timeout=8) as r:
+            with self.http.open("https://huggingface.co/api/models?limit=1", timeout=8) as r:
                 return r.status == 200
         except Exception:
             return False
 
     def recent_models(self, limit=15, days=7):
         """近 N 天更新的模型(按最后修改排序)"""
-        import datetime
         since = datetime.date.today() - datetime.timedelta(days=days)
         url = ("https://huggingface.co/api/models?sort=lastModified&direction=-1"
                f"&limit={limit * 3}")
         try:
-            with self._opener().open(url, timeout=20) as r:
-                items = json.loads(r.read())
+            items = self.http.get_json(url, timeout=20)
         except Exception as e:
-            raise RuntimeError(f"hf_recent: {e}")
+            raise RuntimeError(f"hf_recent: {e}") from e
         out = []
         for it in items:
             mod = (it.get("lastModified") or "")[:10]
@@ -66,8 +73,7 @@ class ModelRadar(Adapter):
         """查单个模型元数据;401/404 时用 search 兜底(真实id常带org)"""
         url = "https://huggingface.co/api/models/" + urllib.parse.quote(model_id)
         try:
-            with self._opener().open(url, timeout=15) as r:
-                it = json.loads(r.read())
+            it = self.http.get_json(url, timeout=15)
         except urllib.error.HTTPError as e:
             if e.code not in (401, 404):
                 return {"error": str(e.code)}
@@ -75,8 +81,7 @@ class ModelRadar(Adapter):
             try:
                 su = ("https://huggingface.co/api/models?search=" +
                       urllib.parse.quote(model_id) + "&limit=1")
-                with self._opener().open(su, timeout=15) as r:
-                    arr = json.loads(r.read())
+                arr = self.http.get_json(su, timeout=15)
                 if not arr:
                     return None
                 it = arr[0]
@@ -111,45 +116,97 @@ class ModelRadar(Adapter):
                     names.add(s)
         return list(names)[:3]
 
-    def verify(self, text, github_radar, deepseek_adapter):
-        """核验消息: 提取模型名→HF查证→GitHub查官方repo→LLM评级"""
-        names = self.extract_model_names(text)
-        evidence = []
+    def collect_evidence(self, names, github_radar):
+        """对每个候选模型名收集一手证据。
+
+        返回 (evidence_texts, sources): 前者是给 LLM 看的扁平文本,
+        后者是给 UI 渲染的「可点击溯源卡片」。
+        """
+        evidence, sources = [], []
         for n in names:
             info = self.lookup_model(n)
             if info and "error" not in info:
                 evidence.append(f"HF模型[{n}]: 下载{info['downloads']} 许可{info.get('license','?')} "
                                 f"库{info.get('library','?')} 大小{info.get('size','?')} 更新{info['modified']}")
+                sources.append({
+                    "kind": "hf",
+                    "label": f"HuggingFace · {info.get('id') or n}",
+                    "url": info.get("url", f"https://huggingface.co/{n}"),
+                    "detail": f"下载 {info.get('downloads', 0)} · 许可 {info.get('license') or '未知'} · "
+                              f"更新 {info.get('modified', '')}",
+                })
             else:
-                evidence.append(f"HF模型[{n}]: 未找到或查询失败({info if isinstance(info,dict) else '404'})")
+                detail = info if isinstance(info, dict) else "404"
+                evidence.append(f"HF模型[{n}]: 未找到或查询失败({detail})")
+                sources.append({
+                    "kind": "hf-miss",
+                    "label": f"HuggingFace · {n}(未检索到)",
+                    "url": f"https://huggingface.co/models?search={n}",
+                    "detail": "官方模型库无同名条目, 这是判定「证据不足/谣言」的关键信号",
+                })
             # GitHub 官方 repo
             try:
                 repos = github_radar.search_repos(n, per_page=3)
                 for rp in repos[:2]:
                     evidence.append(f"GitHub[{rp['name']}]: ★{rp['stars']} {rp['lang'] or ''} 更新{rp['pushed']}")
+                    sources.append({
+                        "kind": "github",
+                        "label": f"GitHub · {rp['name']}",
+                        "url": rp["url"],
+                        "detail": f"★{rp['stars']} · {rp['lang'] or '未知语言'} · 最近推送 {rp['pushed']}",
+                    })
             except Exception as e:
                 evidence.append(f"GitHub查询[{n}]失败: {e}")
+        return evidence, sources
 
+    def verify(self, text, github_radar, deepseek_adapter):
+        """核验消息: 提取模型名→HF查证→GitHub查官方repo→LLM评级→结构化报告"""
+        from core.report import normalize_rating, parse_verdict
+
+        names = self.extract_model_names(text)
         if not names:
-            return {"ok": True, "models": [], "evidence": [],
-                    "report": "未在消息中识别出已知模型名(仅支持 qwen/deepseek/llama/claude 等常见系列)。"}
+            empty = {
+                "ok": True, "models": [], "evidence": [], "sources": [],
+                "rating": normalize_rating("insufficient"),
+                "key_points": [], "inquiry_angles": [],
+                "headline": "未在消息中识别出已知模型名",
+                "report": "未在消息中识别出已知模型名(仅支持 qwen/deepseek/llama/claude 等常见系列)。",
+            }
+            return empty
 
-        prompt = f"""请核验以下关于 AI 模型的传闻,输出简洁中文报告。
+        evidence, sources = self.collect_evidence(names, github_radar)
+
+        prompt = f"""你是 LioDesktop 情报核验台的资深分析师。请核验以下 AI 模型传闻。
 
 传闻: {text}
 
-收集到的证据:
+一手证据:
 {chr(10).join(evidence) if evidence else '(无)'}
 
-要求:
-1. 逐条判断传闻中的说法: 属实 / 部分属实 / 存疑 / 不实
-2. 每条给出依据(证据里的数字)
-3. 指出常见误区(如"媲美XX旗舰"通常是营销话术)
-4. 最后给一句总结: 这条消息值不值得信,关键看哪几个数据
-用 Markdown 列表输出。"""
+只输出一个 JSON 对象(不要任何额外说明文字), 字段如下:
+{{
+  "verdict": "confirmed | partial | rumor | insufficient 四选一",
+  "confidence": 0-100 的整数,
+  "headline": "一句话结论(30 字内)",
+  "key_points": ["核心事实1(必须引用证据里的数字)", "核心事实2", "核心事实3"],
+  "inquiry_angles": ["质询建议1(下一步该追问什么)", "质询建议2"],
+  "report": "详细分析正文, 用 Markdown 列表, 逐条判断传闻说法并指出常见误区"
+}}
+
+判定口径:
+- confirmed: 官方模型卡/仓库可对应, 参数与说法一致
+- partial: 主体成立但存在夸大(如"媲美旗舰"这类营销话术)
+- rumor: 官方渠道查无此物, 证据与说法冲突
+- insufficient: 公开渠道无一手证据可交叉验证"""
         try:
-            report = deepseek_adapter.ask(prompt, temperature=0.2, max_tokens=900,
-                                          model=deepseek_adapter.PRO_MODEL)
+            pro_model = getattr(deepseek_adapter, "PRO_MODEL", None)
+            raw = deepseek_adapter.ask(prompt, temperature=0.2, max_tokens=900, model=pro_model)
+            parsed = parse_verdict(raw, fallback_text="\n".join(evidence))
         except Exception as e:
-            report = f"(LLM核验失败: {e}) 以下为原始证据:\n" + "\n".join(evidence)
-        return {"ok": True, "models": names, "evidence": evidence, "report": report}
+            fallback = f"(LLM核验失败: {e}) 以下为原始证据:\n" + "\n".join(evidence)
+            parsed = parse_verdict("", fallback_text="\n".join(evidence))
+            parsed["report"] = fallback
+
+        return {"ok": True, "models": names, "evidence": evidence,
+                "sources": sources, **parsed}
+

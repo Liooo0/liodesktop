@@ -18,6 +18,7 @@ DEFAULTS = {
     "port": 0,          # 0 = 动态分配
     "theme": "dark",
     "first_run": True,
+    "proxy": "",        # 留空 = 自动(环境变量 → 探测 127.0.0.1:7890 → 直连)
 }
 
 _lock = threading.Lock()
