@@ -27,6 +27,28 @@ def pick_port():
     return port
 
 
+def resolve_port(configured=0):
+    """决定内核监听端口。
+
+    配置里写了固定端口就优先用; 一旦被别的程序占用, 静默退回自动分配 ——
+    绝不能因为"7890 被占了"这种理由让整个应用起不来(演示现场的铁律)。
+    """
+    try:
+        configured = int(configured or 0)
+    except (TypeError, ValueError):
+        configured = 0
+    if configured > 0:
+        s = socket.socket()
+        try:
+            s.bind(("127.0.0.1", configured))
+            return configured
+        except OSError:
+            log.warning(f"配置端口 {configured} 已被占用 → 退回自动分配")
+        finally:
+            s.close()
+    return pick_port()
+
+
 MIN_VISIBLE = 120   # 窗口至少要留这么多像素在屏幕内,否则用户点不到
 
 
@@ -79,7 +101,7 @@ def wait_health(port, timeout=20):
 
 
 def main():
-    port = pick_port()
+    port = resolve_port(config.get("port", 0))
     log.info(f"启动编排: 端口 {port}")
     t = threading.Thread(target=run_server, args=(port,), daemon=True)
     t.start()

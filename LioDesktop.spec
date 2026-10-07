@@ -14,9 +14,10 @@ a = Analysis(
     datas=[('ui', 'ui')] + _datas_pw + _datas_po,
     hiddenimports=[
         'core.server', 'core.logger', 'core.config', 'core.db',
-        'core.service_manager', 'core.tray',
+        'core.service_manager', 'core.tray', 'core.demo', 'core.report',
+        'core.errors',
         'adapters.base', 'adapters.github_radar', 'adapters.model_radar',
-        'adapters.llm',
+        'adapters.llm', 'adapters.net',
         'waitress', 'flask',
     ] + _hid_pw + _hid_po,
     hookspath=[],
