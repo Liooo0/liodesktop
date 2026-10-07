@@ -4,7 +4,6 @@
 代理不可用时自动无缝回退直连。
 """
 import datetime
-import json
 import re
 import urllib.error
 import urllib.parse

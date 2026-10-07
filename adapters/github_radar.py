@@ -4,7 +4,6 @@
 代理不可用时自动无缝回退直连,不再硬编码 7890 端口。
 """
 import datetime
-import json
 import urllib.parse
 
 from .base import Adapter

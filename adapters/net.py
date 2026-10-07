@@ -12,6 +12,7 @@
 
 双向容错: 走代理的请求若抛连接类错误, 自动去掉代理直连重试一次。
 """
+import json
 import os
 import socket
 import urllib.error
@@ -132,6 +133,5 @@ class SmartHttp:
         return build_opener(proxy).open(req, timeout=timeout)
 
     def get_json(self, url, timeout=None, headers=None):
-        import json
         with self.open(url, timeout=timeout, headers=headers) as r:
             return json.loads(r.read())

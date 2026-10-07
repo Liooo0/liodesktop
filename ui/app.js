@@ -611,3 +611,4 @@ loadConfig();
 loadProviderBadge();
 loadProviders();
 loadChatHistory();
+loadNewModels();   // 首屏就是资讯雷达, 直接开扫, 别让甲方对着空白页等

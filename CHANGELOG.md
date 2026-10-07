@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.2.0-client-preview] — 2026-10-08
+
+甲方交付级打磨：从「内核能跑」到「能直接路演、断网不翻车」。
+
+### Added
+
+- **演示模式（Demo Mode）**：`/api/demo/load`、`/api/demo/clear`、`/api/demo/status`。
+  一键载入 5 条精选 AI 资讯 + 6 个新模型 + 2 份完整核验报告 + 3 轮问答历史，全程零网络请求。
+  演示数据全部打 `DEMO_TAG` 标记，退出演示只删这些行，**用户真实历史分毫不动**。
+- **结构化核验报告**（`core/report.py`）：四档结论评级（✅官方证实 / ⚠️部分存疑 / ❌纯属谣言 / 🔍证据不足）
+  + 置信度 + 核心事实清单 + 可点击的证据链溯源卡片 + 质询建议。LLM 输出解析失败也绝不抛异常，
+  降级为「证据不足」+ 原始证据正文。
+- **一键导出**：`/api/verify/export` 生成 Markdown 报告与 50 秒快讯播报稿。
+- **网络弹性**（`adapters/net.py`）：代理决策链「配置 → 环境变量 → 探测 127.0.0.1:7890 → 直连」，
+  代理连接失败自动无缝直连重试。设置页新增「网络代理」输入框。
+- **桌面级加固**：Flask 全局 `@app.errorhandler(Exception)` 兜底（HTTPException 正常放行）、
+  新增 `~/.liodesktop/logs/error.log` 专用错误通道、`/api/client-error` 接收前端异常上报；
+  前端 `window.onerror` / `unhandledrejection` 捕获 → Toast 友好提示。
+- **数据层自愈**：WAL + `busy_timeout` + 写失败退避重试；老库缺列自动 `ALTER` 补列。
+- **UI 质感**：顶栏版本号与供应商徽标、状态灯悬停 Tooltip、网络模式展示、
+  骨架屏 Skeleton、空状态引导 + 快捷 Tag、Toast 悬浮通知组件、导出按钮。
+- **一键启动** `启动LioDesktop.command`：自动建/激活 `.venv`、依赖自检、单实例检查、端口占用检查、异常留窗。
+- **交付文档** `docs/CLIENT_DEMO_GUIDE.md`：3 分钟路演剧本、商业价值主张、现场应急预案、验收清单。
+- 测试 `tests/test_smoke_client_ready.py`（53 例）—— 全量 **98 passed**（基线 45 全绿）。
+
+### Fixed
+
+- **核验台必崩的调用约定 bug**：`ModelRadar.verify()` 调用 `ask(..., model=PRO_MODEL)`，
+  但传入的是 `LLMProvider`（没有 `PRO_MODEL` 属性、`ask()` 也不接受 `model` 参数）→ `AttributeError`。
+  现在 `LLMProvider.ask()` 支持 `model` 覆盖，`PRO_MODEL` 用 `getattr` 安全取值。
+- **硬编码代理端口**：`GitHubRadar` / `ModelRadar` 默认 `proxy="http://127.0.0.1:7890"`，
+  机器上没开该端口时所有外网请求直接失败。已改为智能探测 + 直连回退。
+- **固定端口被占用导致起不来**：`app.py` 新增 `resolve_port()`，配置端口不可用时自动退回动态分配。
+- **多个 RotatingFileHandler 抢同一日志文件**：改为按文件缓存共享 handler 实例。
+
+### Changed
+
+- 版本号统一为 `0.2.0-client-preview`（`/health`、`/api/config`、顶栏徽标三处一致）。
+- 首屏自动加载资讯雷达，不再让用户对着空白页。
+
 ## [Unreleased]
 
 ### Fixed
