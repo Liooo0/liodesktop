@@ -4,3 +4,9 @@ dist/
 __pycache__/
 *.pyc
 .DS_Store
+.agent-state/
+BRIEF*.md
+*.log
+logs/
+.pytest_cache/
+.ruff_cache/
