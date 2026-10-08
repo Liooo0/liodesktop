@@ -223,7 +223,10 @@ def pick_demo_report(text=""):
 
 
 def load_demo_data():
-    """写入演示历史(问答 3 轮 + 核验 2 条), 全部打 DEMO_TAG 标记。"""
+    """写入演示历史(问答 3 轮 + 核验 2 条), 全部打 DEMO_TAG 标记。
+    先清理已有演示标记记录, 确保多次加载幂等且不影响用户真实历史。
+    """
+    db_delete_tag(DEMO_TAG)
     for q, a in DEMO_CHAT:
         db_add("chat", q, a, tag=DEMO_TAG)
     for r in DEMO_VERIFY:
