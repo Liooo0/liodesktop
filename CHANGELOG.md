@@ -30,6 +30,9 @@
 - **核验台必崩的调用约定 bug**：`ModelRadar.verify()` 调用 `ask(..., model=PRO_MODEL)`，
   但传入的是 `LLMProvider`（没有 `PRO_MODEL` 属性、`ask()` 也不接受 `model` 参数）→ `AttributeError`。
   现在 `LLMProvider.ask()` 支持 `model` 覆盖，`PRO_MODEL` 用 `getattr` 安全取值。
+- **Demo 模式配置 API Key 误入真实 LLM 核验（BLOCKING-01）**：`/api/verify` 在 `demo == True` 且存在 API Key 时错误进入真实 LLM 核验路径，导致现场演示出现网络依赖与延迟。现强制隔离，演示模式直接返回内置核验报告，绝对不调用真实 LLM。
+- **LLM 请求未走统一 SmartHttp 代理弹性层（BLOCKING-02）**：`LLMProvider.ask()` 原直接使用 `urllib.request.urlopen(..., timeout=120)`，导致应用代理设置失效且异常代理或断网时最长卡死 120 秒。现接入统一 `SmartHttp`，支持配置代理、环境变量、7890 探测、平滑直连回退与明确超时。
+- **演示数据多次加载重复累计**：`load_demo_data()` 连续调用时演示数据翻倍。现改为加载前清理已有演示标记记录，保持幂等，且绝不影响用户真实历史。
 - **硬编码代理端口**：`GitHubRadar` / `ModelRadar` 默认 `proxy="http://127.0.0.1:7890"`，
   机器上没开该端口时所有外网请求直接失败。已改为智能探测 + 直连回退。
 - **固定端口被占用导致起不来**：`app.py` 新增 `resolve_port()`，配置端口不可用时自动退回动态分配。
