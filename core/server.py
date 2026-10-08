@@ -190,23 +190,18 @@ def verify():
         return jsonify({"ok": False, "code": "VALIDATION_ERROR", "message": "请输入要核验的内容"}), 400
     demo = demo_active()
     try:
-        if demo and not llm.health():
-            # 演示模式且没有可用 Key: 直接出内置报告, 连证据收集的网络请求都省掉
-            # (现场最忌"点一下等 20 秒"), 保证 0 延迟 0 失败。
+        if demo:
+            # 演示模式: 严格隔离真实 LLM 与外网请求, 直接返回内置报告, 保证 0 延迟 0 失败
             result = _demo_verify_result(text)
             db_add("verify", text, json.dumps(result, ensure_ascii=False)[:8000],
                    tag=demo_data.DEMO_TAG)
             return jsonify(result)
         result = models.verify(text, github, llm)
         result["text"] = text
-        if demo and _verify_degraded(result):
-            result = _demo_verify_result(text)
         db_add("verify", text, json.dumps(result, ensure_ascii=False)[:8000],
-               tag=demo_data.DEMO_TAG if demo else "")
+               tag="")
         return jsonify(result)
     except Exception as e:
-        if demo:
-            return jsonify(_demo_verify_result(text))
         body, status_code = _map_error(e)
         return jsonify(body), status_code
 
