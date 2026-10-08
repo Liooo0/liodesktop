@@ -115,6 +115,8 @@ class SmartHttp:
             resp = self._raw_open(url, proxy, timeout, data, headers, method)
             self.last_mode = "proxy" if proxy else "direct"
             return resp
+        except urllib.error.HTTPError:
+            raise
         except _CONN_ERRORS as e:
             if not proxy:
                 raise

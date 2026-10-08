@@ -8,6 +8,7 @@
 """
 import json
 import os
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -43,7 +44,7 @@ config = ConfigManager()
 sm = ServiceManager()
 github = GitHubRadar(proxy_provider=lambda: config.get("proxy", ""))
 models = ModelRadar(proxy_provider=lambda: config.get("proxy", ""))
-llm = LLMProvider(config)
+llm = LLMProvider(config, proxy_provider=lambda: config.get("proxy", ""))
 
 # 注册服务(状态灯探测)
 sm.register("github", check=github.health)
@@ -304,16 +305,19 @@ def providers_test():
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions",
-                                 data=payload, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with llm.http.open(base_url.rstrip("/") + "/chat/completions",
+                           timeout=15, data=payload, headers=headers) as r:
             json.loads(r.read())
         return jsonify({"ok": True, "message": "连接成功 ✓"})
     except urllib.error.HTTPError as e:
         return jsonify({"ok": False, "error": f"HTTP {e.code}: {e.read().decode()[:150]}"})
     except urllib.error.URLError as e:
         return jsonify({"ok": False, "error": f"网络错误: {e.reason}"})
+    except (TimeoutError, socket.timeout) as e:
+        return jsonify({"ok": False, "error": f"网络错误: 连接超时 ({e})"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"网络错误: {e}"})
 
 
 @app.route("/api/client-error", methods=["POST"])
@@ -376,6 +380,7 @@ def cfg():
         config.set("proxy", (body.get("proxy") or "").strip())
         github.http.invalidate()   # 代理改了, 下次请求重新决策
         models.http.invalidate()
+        llm.http.invalidate()
     config.set("first_run", False)
     return jsonify({"ok": True})
 
