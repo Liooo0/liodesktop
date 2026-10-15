@@ -14,6 +14,7 @@
       <button class="nav-btn active" data-page="radar"><span class="nav-ico">🛰</span>资讯雷达</button>
       <button class="nav-btn" data-page="chat"><span class="nav-ico">💬</span>AI 问答</button>
       <button class="nav-btn" data-page="models"><span class="nav-ico">🔬</span>模型情报</button>
+      <button class="nav-btn" data-page="pipeline"><span class="nav-ico">📸</span>返图合版</button>
       <button class="nav-btn" data-page="settings"><span class="nav-ico">⚙️</span>设置</button>
     </nav>
     <div class="status-panel">
@@ -92,6 +93,68 @@
       <div id="models-list" class="list"></div>
       <div class="sub-title">最近核验记录</div>
       <div id="verify-history" class="list"></div>
+    </section>
+
+    <!-- 漫展返图流水线 V1 -->
+    <section id="page-pipeline" class="page">
+      <div class="page-head">
+        <h2>📸 漫展返图流水线助手 · 12000×12000 16-bit 六张合一</h2>
+        <p class="card-desc">本地零上传 · 原生 NumPy + tifffile 16-bit/8-bit RGB 无损处理 · 人物分组优先 · 自动生成 Manifest 与 PixelCake 手动圈脸提示</p>
+      </div>
+
+      <div class="pipe-toolbar-card">
+        <div class="pipe-row">
+          <label class="pipe-label" for="pipe-input-dir">输入目录</label>
+          <input id="pipe-input-dir" placeholder="包含 Lightroom 导出 TIFF 照片的文件夹路径（支持按人物子文件夹初始分组）">
+          <button id="pipe-pick-in" class="secondary">📂 选择输入目录</button>
+          <button id="pipe-scan-btn" class="primary">🔍 1. 扫描照片</button>
+        </div>
+
+        <div class="pipe-row">
+          <label class="pipe-label" for="pipe-output-dir">输出目录</label>
+          <input id="pipe-output-dir" placeholder="独立的合版输出目录路径（严禁与输入目录重叠，绝不覆盖原图或旧结果）">
+          <button id="pipe-pick-out" class="secondary">📂 选择输出目录</button>
+          <button id="pipe-open-out" class="secondary">🗂 打开输出目录</button>
+        </div>
+
+        <div class="pipe-row">
+          <label class="pipe-label" for="pipe-strategy">排版策略</label>
+          <select id="pipe-strategy" class="pipe-select">
+            <option value="allow_rotation">策略一（默认）：允许少数派方向顺时针旋转 90°，尽量减少合版张数（旋转槽位需在 PixelCake 手动圈脸）</option>
+            <option value="no_rotation">策略二：禁止旋转，在同一人物组内按横竖构图分批（不因 90° 旋转额外增加人脸识别风险）</option>
+          </select>
+          <button id="pipe-plan-btn" class="primary">📐 2. 生成合成前预览</button>
+          <button id="pipe-merge-btn" class="primary">🚀 3. 确认并执行合版</button>
+          <button id="pipe-export-btn" class="secondary">📋 导出结果与圈脸清单</button>
+        </div>
+      </div>
+
+      <!-- 人物分组管理与扫描照片列表 -->
+      <div id="pipe-group-bar" class="pipe-group-bar" hidden>
+        <div class="pipe-group-bar-left">
+          <span class="sub-title" style="margin:0">👤 人物组管理与顺序微调</span>
+          <input id="pipe-new-group" placeholder="新人物组名, 如: 芙莉莲">
+          <button id="pipe-add-group-btn" class="mini">+ 新建人物组</button>
+          <button id="pipe-apply-suggest-btn" class="mini" title="根据文件名前缀自动填充建议分组并由您审核">✨ 采用文件名分组建议</button>
+        </div>
+        <div id="pipe-scan-summary" class="pipe-summary-badges"></div>
+      </div>
+
+      <div id="pipe-scan-list" class="pipe-section"></div>
+      <div id="pipe-plan-view" class="pipe-section"></div>
+      <div id="pipe-merge-result" class="pipe-section"></div>
+      <div id="pipe-manifest-modal" class="pipe-modal" hidden>
+        <div class="pipe-modal-box">
+          <div class="pipe-modal-head">
+            <strong id="pipe-modal-title">Manifest 详情</strong>
+            <div>
+              <button id="pipe-modal-copy" class="mini primary">📋 复制内容</button>
+              <button id="pipe-modal-close" class="mini">✕ 关闭</button>
+            </div>
+          </div>
+          <pre id="pipe-modal-body" class="pipe-modal-pre"></pre>
+        </div>
+      </div>
     </section>
 
     <!-- 设置 -->

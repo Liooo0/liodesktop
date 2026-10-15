@@ -175,7 +175,8 @@ def to_markdown(result):
     """核验结果 → 可粘贴到周报/IM 的 Markdown 报告。"""
     result = result or {}
     rating = normalize_rating(result.get("rating"))
-    models = result.get("models") or []
+    raw_models = result.get("models") or []
+    models = [str(m.get("name") if isinstance(m, dict) else m) for m in raw_models if m]
     lines = [
         "# LioDesktop 情报核验报告",
         "",
@@ -205,7 +206,8 @@ def to_broadcast(result, seconds=50):
     """核验结果 → 50 秒口播/汇报快讯稿。"""
     result = result or {}
     rating = normalize_rating(result.get("rating"))
-    models = result.get("models") or []
+    raw_models = result.get("models") or []
+    models = [str(m.get("name") if isinstance(m, dict) else m) for m in raw_models if m]
     points = _as_list(result.get("key_points"), limit=3)
     lead = f"{rating['icon']}【情报速递】{rating['label']}"
     body = [

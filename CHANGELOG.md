@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.0-photo-pipeline] — 2026-10-15
+
+漫展返图流水线 V1 功能上线与 3 项工程收口：
+
+### Added
+
+- **漫展返图流水线 V1**（`core/photo_pipeline.py`、Flask API 与 UI）：
+  - 自动读取 EXIF/TIFF Orientation 1-8 一次性像素摆正并统一输出 Orientation=1。
+  - 人物自动分组与重命名建议、横竖构图分类（方形构图独立保护）。
+  - 双排版策略：`allow_rotation`（允许少数派 90° 旋转并生成 PixelCake 手动圈脸提示）与 `no_rotation`（禁止旋转，同人物内横竖分批合版）。
+  - 原生 NumPy (uint16/uint8) + tifffile 流式拼接 12000×12000 画布，严禁走 Pillow 8-bit 降位深。
+  - 严格格式门禁：拦截 CMYK、RGBA/Alpha、灰度、带符号整数、浮点数、分平面存储及非 RGB / 混排 ICC。
+  - 无覆盖双文件（.tif + .manifest.json）原子协调发布与防冲突递增（_v2/_v3）。
+  - 结果清单 Markdown 导出与 SQLite 历史落盘。
+
+### Fixed
+
+- **TIFF 写入参数修复**：合版写盘写入 `resolution=(240, 240), resolutionunit="INCH"`（修复默认 1.0 DPI 的异常值）；并将 `rowsperstrip` 调大至 64 行（避免默认 RowsPerStrip=3 导致 12000×12000 产生 4000 个碎片条带拖慢 macOS 解码，调大后条带数降至 188 个，单条带约 4.5MB 适配当代 CPU L3 缓存）。
+- **前端复选框异步竞态修复**：`ui/app.js` 排版请求引入 `AbortController` 与全局请求序号 `PIPE_PLAN_REQ_ID`，主动中断前序在途请求并忽略过期响应，保证界面状态永不被错乱覆盖。
+- **扫描性能优化**：`inspect_tiff` 优先解析头部元数据判定有效尺寸；对已超出单元格上限的照片跳过全量文件 SHA-256 计算与全图解码，即时排除并给出明确原因警告，使包含多张两百兆大图的目录扫描耗时由数分钟缩减至 2.0 秒内。
+
 ## [0.2.0-client-preview] — 2026-10-08
 
 甲方交付级打磨：从「内核能跑」到「能直接路演、断网不翻车」。

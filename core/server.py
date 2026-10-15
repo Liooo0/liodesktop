@@ -33,6 +33,18 @@ from core.errors import (
     to_error_response,
 )
 from core.logger import get_logger
+from core.photo_pipeline import (
+    CANVAS_HEIGHT,
+    CANVAS_WIDTH,
+    PipelineValidationError,
+    _atomic_link_no_overwrite,
+    execute_plan,
+    export_plan_summary_markdown,
+    plan_sheets,
+    recover_and_audit_output_directory,
+    scan_directory,
+    verify_published_sheet_pair,
+)
 from core.report import to_broadcast, to_markdown
 from core.service_manager import ServiceManager
 
@@ -149,16 +161,16 @@ def chat():
     if not q:
         return jsonify({"ok": False, "code": "VALIDATION_ERROR", "message": "请输入问题"}), 400
     demo = demo_active()
+    if demo:
+        # 演示模式: 严格隔离真实 LLM, 统一使用内置问答, 绝不消耗真实 Token, 且标记 tag=DEMO_TAG
+        fallback = _demo_chat_answer(q)
+        db_add("chat", q, fallback, tag=demo_data.DEMO_TAG)
+        return jsonify({"ok": True, "answer": fallback, "demo": True})
     try:
         answer = llm.ask(q)
         db_add("chat", q, answer)
         return jsonify({"ok": True, "answer": answer})
     except Exception as e:
-        if demo:
-            # 演示模式: 没 Key / 断网也不能报红, 用内置问答顶上
-            fallback = _demo_chat_answer(q)
-            db_add("chat", q, fallback, tag=demo_data.DEMO_TAG)
-            return jsonify({"ok": True, "answer": fallback, "demo": True})
         body, status_code = _map_error(e)
         return jsonify(body), status_code
 
@@ -383,6 +395,227 @@ def cfg():
         llm.http.invalidate()
     config.set("first_run", False)
     return jsonify({"ok": True})
+
+
+# --- 漫展返图流水线 V1 -----------------------------------------------------
+_PIPELINE_SCAN_CACHE: dict = {}
+
+
+def _parse_canvas_size(body: dict):
+    raw = body.get("canvas_size")
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            w, h = int(raw[0]), int(raw[1])
+            if w > 0 and h > 0:
+                return (w, h)
+        except (TypeError, ValueError):
+            pass
+    return (CANVAS_WIDTH, CANVAS_HEIGHT)
+
+
+@app.route("/api/pipeline/pick-folder", methods=["POST"])
+def pipeline_pick_folder():
+    """唤起原生文件夹选择框(优先使用 pywebview 窗口对话框, 降级为 macOS osascript)。"""
+    body = request.json or {}
+    prompt = str(body.get("prompt") or "请选择文件夹")[:80]
+    try:
+        import webview
+        if getattr(webview, "windows", None):
+            win = webview.windows[0]
+            res = win.create_file_dialog(webview.FOLDER_DIALOG)
+            if res and len(res) > 0:
+                return jsonify({"ok": True, "path": str(res[0])})
+            return jsonify({"ok": False, "cancelled": True, "message": "已取消选择"})
+    except Exception:
+        pass
+
+    if sys.platform == "darwin":
+        import subprocess
+        try:
+            proc = subprocess.run(  # noqa: S603
+                ["/usr/bin/osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt}")'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return jsonify({"ok": True, "path": proc.stdout.strip()})
+            return jsonify({"ok": False, "cancelled": True, "message": "已取消选择"})
+        except Exception as e:
+            return jsonify({"ok": False, "code": "DIALOG_ERROR", "message": f"无法唤起文件夹选择器: {e}"}), 400
+    return jsonify({"ok": False, "code": "UNSUPPORTED_PLATFORM", "message": "请在输入框直接粘贴文件夹路径"}), 400
+
+
+@app.route("/api/pipeline/scan", methods=["POST"])
+def pipeline_scan():
+    body = request.json or {}
+    input_dir = str(body.get("input_dir") or "").strip()
+    if not input_dir:
+        return to_error_response(ValidationError("请提供输入目录路径"))
+    include_thumbnails = bool(body.get("include_thumbnails", True))
+    canvas_size = _parse_canvas_size(body)
+    try:
+        res = scan_directory(input_dir, include_thumbnails=include_thumbnails, canvas_size=canvas_size)
+        _PIPELINE_SCAN_CACHE[res["input_dir"]] = res
+        return jsonify(res)
+    except Exception as e:
+        err_body, status_code = _map_error(e)
+        return jsonify(err_body), status_code
+
+
+@app.route("/api/pipeline/plan", methods=["POST"])
+def pipeline_plan():
+    body = request.json or {}
+    input_dir = str(body.get("input_dir") or "").strip()
+    if not input_dir:
+        return to_error_response(ValidationError("请先选择并扫描输入目录"))
+    strategy = str(body.get("strategy") or "allow_rotation").strip()
+    group_overrides = body.get("group_overrides")
+    canvas_size = _parse_canvas_size(body)
+    try:
+        from pathlib import Path
+        resolved_in = str(Path(input_dir).expanduser().resolve())
+        scan_res = _PIPELINE_SCAN_CACHE.get(resolved_in)
+        cached_cs = tuple(scan_res.get("canvas_size") or (CANVAS_WIDTH, CANVAS_HEIGHT)) if scan_res else None
+        if not scan_res or body.get("rescan") or cached_cs != canvas_size:
+            scan_res = scan_directory(resolved_in, include_thumbnails=True, canvas_size=canvas_size)
+            _PIPELINE_SCAN_CACHE[resolved_in] = scan_res
+        plan = plan_sheets(
+            scan_res["photos"],
+            strategy=strategy,
+            group_overrides=group_overrides,
+            canvas_size=canvas_size,
+        )
+        return jsonify(plan)
+    except Exception as e:
+        err_body, status_code = _map_error(e)
+        return jsonify(err_body), status_code
+
+
+@app.route("/api/pipeline/merge", methods=["POST"])
+def pipeline_merge():
+    body = request.json or {}
+    input_dir = str(body.get("input_dir") or "").strip()
+    output_dir = str(body.get("output_dir") or "").strip()
+    if not input_dir or not output_dir:
+        return to_error_response(ValidationError("请同时指定输入目录与独立的输出目录"))
+    strategy = str(body.get("strategy") or "allow_rotation").strip()
+    group_overrides = body.get("group_overrides")
+    canvas_size = _parse_canvas_size(body)
+    try:
+        from pathlib import Path
+        resolved_in = str(Path(input_dir).expanduser().resolve())
+        scan_res = _PIPELINE_SCAN_CACHE.get(resolved_in)
+        cached_cs = tuple(scan_res.get("canvas_size") or (CANVAS_WIDTH, CANVAS_HEIGHT)) if scan_res else None
+        if not scan_res or body.get("rescan") or cached_cs != canvas_size:
+            scan_res = scan_directory(resolved_in, include_thumbnails=False, canvas_size=canvas_size)
+            _PIPELINE_SCAN_CACHE[resolved_in] = scan_res
+        plan = plan_sheets(
+            scan_res["photos"],
+            strategy=strategy,
+            group_overrides=group_overrides,
+            canvas_size=canvas_size,
+        )
+        res = execute_plan(plan, output_dir=output_dir)
+        return jsonify(res)
+    except Exception as e:
+        err_body, status_code = _map_error(e)
+        return jsonify(err_body), status_code
+
+
+@app.route("/api/pipeline/manifest")
+def pipeline_manifest():
+    manifest_path = str(request.args.get("path") or "").strip()
+    if not manifest_path or not manifest_path.endswith(".manifest.json"):
+        return to_error_response(ValidationError("请提供合法的 .manifest.json 文件路径"))
+    from pathlib import Path
+    p = Path(manifest_path).expanduser().resolve()
+    if not p.is_file():
+        return to_error_response(ValidationError("指定的 Manifest 文件不存在"))
+    try:
+        stem = p.name[: -len(".manifest.json")]
+        companion_tif = p.parent / f"{stem}.tif"
+        v = verify_published_sheet_pair(companion_tif, p)
+        if not v["ok"]:
+            raise PipelineValidationError(
+                v["message"],
+                code=v["code"],
+            )
+        return jsonify({"ok": True, "path": str(p), "manifest": v["manifest"]})
+    except Exception as e:
+        err_body, status_code = _map_error(e)
+        return jsonify(err_body), status_code
+
+
+@app.route("/api/pipeline/export-summary", methods=["POST"])
+def pipeline_export_summary():
+    body = request.json or {}
+    output_dir = str(body.get("output_dir") or "").strip()
+    manifests = body.get("manifests")
+    save_to_file = bool(body.get("save_to_file", False))
+    try:
+        import uuid
+        from pathlib import Path
+        if not isinstance(manifests, list) or not manifests:
+            if not output_dir:
+                raise PipelineValidationError("请提供输出目录或 Manifest 列表")
+            out_p = Path(output_dir).expanduser().resolve()
+            if not out_p.is_dir():
+                raise PipelineValidationError("输出目录不存在")
+            audit = recover_and_audit_output_directory(out_p)
+            manifests = audit["verified_manifests"]
+        if not manifests:
+            raise PipelineValidationError("未找到任何已通过完整性验证的 Manifest 记录")
+        content = export_plan_summary_markdown(manifests)
+        saved_path = ""
+        if save_to_file and output_dir:
+            out_p = Path(output_dir).expanduser().resolve()
+            out_p.mkdir(parents=True, exist_ok=True)
+            tmp_md = out_p / f".tmp.summary.{os.getpid()}.{uuid.uuid4().hex[:6]}.md"
+            try:
+                with open(tmp_md, "wb") as f:
+                    f.write(content.encode("utf-8"))
+                    f.flush()
+                    os.fsync(f.fileno())
+                for ver in range(1, 1000):
+                    stem = "合版结果与圈脸清单" if ver == 1 else f"合版结果与圈脸清单_v{ver}"
+                    cand = out_p / f"{stem}.md"
+                    if cand.exists():
+                        continue
+                    try:
+                        _atomic_link_no_overwrite(tmp_md, cand)
+                        saved_path = str(cand)
+                        break
+                    except FileExistsError:
+                        continue
+            finally:
+                if tmp_md.exists():
+                    try:
+                        tmp_md.unlink()
+                    except OSError:
+                        pass
+        return jsonify({"ok": True, "content": content, "saved_path": saved_path})
+    except Exception as e:
+        err_body, status_code = _map_error(e)
+        return jsonify(err_body), status_code
+
+
+@app.route("/api/pipeline/open-output", methods=["POST"])
+def pipeline_open_output():
+    body = request.json or {}
+    output_dir = str(body.get("output_dir") or "").strip()
+    dry_run = bool(body.get("dry_run", False))
+    if not output_dir:
+        return to_error_response(ValidationError("请提供要打开的输出目录路径"))
+    from pathlib import Path
+    out_p = Path(output_dir).expanduser().resolve()
+    if not out_p.is_dir():
+        return to_error_response(ValidationError("输出目录尚不存在，请先执行合版"))
+    if not dry_run and sys.platform == "darwin":
+        import subprocess
+        subprocess.Popen(["/usr/bin/open", str(out_p)])  # noqa: S603
+    return jsonify({"ok": True, "output_dir": str(out_p)})
 
 
 @app.route("/")

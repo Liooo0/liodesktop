@@ -33,16 +33,16 @@ if [ ! -x "$PY" ]; then
   echo "· 未检测到 .venv, 正在创建(首次约需 1-2 分钟)…"
   python3 -m venv "$VENV" || pause_exit "创建虚拟环境失败, 请确认已安装 Python 3 (brew install python3)"
   "$VENV/bin/pip" install --quiet --upgrade pip >/dev/null 2>&1
-  "$VENV/bin/pip" install --quiet flask waitress pywebview pyobjc \
+  "$VENV/bin/pip" install --quiet flask waitress pywebview pyobjc numpy tifffile imagecodecs \
     || pause_exit "依赖安装失败, 请检查网络后重试"
 fi
 echo "· 虚拟环境就绪: $VENV"
 
 # --- 2. 依赖自检(缺啥补啥) --------------------------------------------------
-if ! "$PY" -c "import flask, waitress, webview" >/dev/null 2>&1; then
+if ! "$PY" -c "import flask, waitress, webview, numpy, tifffile, imagecodecs" >/dev/null 2>&1; then
   echo "· 依赖不完整, 正在补齐…"
-  "$VENV/bin/pip" install --quiet flask waitress pywebview pyobjc \
-    || pause_exit "依赖补齐失败, 请在终端手动执行: .venv/bin/pip install flask waitress pywebview pyobjc"
+  "$VENV/bin/pip" install --quiet flask waitress pywebview pyobjc numpy tifffile imagecodecs \
+    || pause_exit "依赖补齐失败, 请在终端手动执行: .venv/bin/pip install flask waitress pywebview pyobjc numpy tifffile imagecodecs"
 fi
 echo "· 运行依赖齐全"
 

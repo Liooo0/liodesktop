@@ -3,23 +3,24 @@
 # 用法: pyinstaller LioDesktop.spec
 from PyInstaller.utils.hooks import collect_all
 
-# pywebview + pyobjc 全量收集(macOS 后端依赖)
+# pywebview + pyobjc + imagecodecs 全量收集(macOS 后端依赖与 16-bit TIFF 编解码)
 _datas_pw, _bin_pw, _hid_pw = collect_all('pywebview')
 _datas_po, _bin_po, _hid_po = collect_all('pyobjc')
+_datas_ic, _bin_ic, _hid_ic = collect_all('imagecodecs')
 
 a = Analysis(
     ['app.py'],
     pathex=[],
-    binaries=_bin_pw + _bin_po,
-    datas=[('ui', 'ui')] + _datas_pw + _datas_po,
+    binaries=_bin_pw + _bin_po + _bin_ic,
+    datas=[('ui', 'ui')] + _datas_pw + _datas_po + _datas_ic,
     hiddenimports=[
         'core.server', 'core.logger', 'core.config', 'core.db',
         'core.service_manager', 'core.tray', 'core.demo', 'core.report',
-        'core.errors',
+        'core.errors', 'core.photo_pipeline',
         'adapters.base', 'adapters.github_radar', 'adapters.model_radar',
         'adapters.llm', 'adapters.net',
-        'waitress', 'flask',
-    ] + _hid_pw + _hid_po,
+        'waitress', 'flask', 'numpy', 'tifffile', 'imagecodecs',
+    ] + _hid_pw + _hid_po + _hid_ic,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
