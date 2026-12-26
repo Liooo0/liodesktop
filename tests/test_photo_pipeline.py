@@ -954,8 +954,9 @@ def test_exfat_subprocess_sigkill_mid_write_recovery_and_audit(tmp_path: Path) -
         verify_published_sheet_pair,
     )
 
-    t7_root = Path("/Volumes/外部硬盘")
-    if t7_root.is_dir() and os.access(t7_root, os.W_OK):
+    exfat_env = os.environ.get("LIODESKTOP_EXFAT_TEST_DIR", "").strip()
+    t7_root = Path(exfat_env) if exfat_env else None
+    if t7_root is not None and t7_root.is_dir() and os.access(t7_root, os.W_OK):
         sandbox = t7_root / f".liodesktop_exfat_sigkill_test_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         sandbox.mkdir(parents=True, exist_ok=False)
         using_real_t7_exfat = True
@@ -1117,8 +1118,9 @@ def test_concurrent_merge_mutex_protects_active_transaction(tmp_path: Path) -> N
         verify_published_sheet_pair,
     )
 
-    t7_root = Path("/Volumes/外部硬盘")
-    if t7_root.is_dir() and os.access(t7_root, os.W_OK):
+    exfat_env = os.environ.get("LIODESKTOP_EXFAT_TEST_DIR", "").strip()
+    t7_root = Path(exfat_env) if exfat_env else None
+    if t7_root is not None and t7_root.is_dir() and os.access(t7_root, os.W_OK):
         sandbox = t7_root / f".liodesktop_exfat_mutex_test_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         sandbox.mkdir(parents=True, exist_ok=False)
     else:

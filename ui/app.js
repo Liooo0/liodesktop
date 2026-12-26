@@ -329,21 +329,62 @@ async function sendChat() {
   if (!q) return;
   if ($("#chat-box").querySelector(".empty-state")) $("#chat-box").innerHTML = "";
   addMsg("user", q);
-  const wait = addMsg("bot", "思考中…");
+  const wait = addMsg("bot", "");
   $("#chat-input").value = "";
+  const cursor = document.createElement("span");
+  cursor.className = "stream-cursor";
+  wait.appendChild(cursor);
+  let full = "";
+  const render = () => { wait.innerHTML = mdRender(full); wait.appendChild(cursor); scrollChat(); };
+  const renderFinal = () => { wait.innerHTML = mdRender(full); scrollChat(); };
   try {
-    const r = await fetch("/api/chat", { method: "POST",
+    const r = await fetch("/api/chat/stream", { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q }) });
-    const d = await r.json();
-    if (d.ok) {
-      wait.innerHTML = mdRender(d.answer);
-      if (d.demo) toast("演示模式: 该回答来自内置问答库", "info", 2600);
-    } else {
-      wait.textContent = "⚠ " + (d.message || "请求失败");
-      wait.className = "msg bot err";
-      toast(d.message || "问答失败", "error");
+    if (!r.ok || !r.body) throw new Error("http " + r.status);
+    const reader = r.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    let isDemo = false;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const rawEvent = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        const lines = rawEvent.split("\n");
+        const eventName = (lines.find(l => l.startsWith("event: ")) || "").slice(7).trim();
+        const data = (lines.find(l => l.startsWith("data: ")) || "").slice(6).trim();
+        if (!data) continue;
+        if (eventName === "error") {
+          const err = JSON.parse(data);
+          cursor.remove();
+          wait.textContent = "⚠ " + (err.message || err.code || "请求失败");
+          wait.className = "msg bot err";
+          toast(err.message || "问答失败", "error");
+          return;
+        }
+        if (data === "[DONE]") {
+          cursor.remove();
+          renderFinal();
+          if (isDemo) toast("演示模式: 该回答来自内置问答库", "info", 2600);
+          return;
+        }
+        const d = JSON.parse(data);
+        if (d.demo) isDemo = true;
+        if (d.delta) { full += d.delta; render(); }
+      }
     }
-  } catch (e) { wait.textContent = "⚠ 网络错误"; wait.className = "msg bot err"; }
+    cursor.remove();
+    if (!full) { wait.textContent = "⚠ 空回复"; wait.className = "msg bot err"; }
+  } catch (e) {
+    cursor.remove();
+    wait.innerHTML = full ? mdRender(full) + "<br>⚠ 连接中断" : "⚠ 网络错误";
+    wait.className = "msg bot err";
+  }
+}
+function scrollChat() {
+  $("#chat-box").scrollTop = 99999;
 }
 $("#chat-send").addEventListener("click", sendChat);
 $("#chat-input").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });

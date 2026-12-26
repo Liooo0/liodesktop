@@ -1,0 +1,7 @@
+flask>=3.0.0
+waitress>=3.0.0
+numpy>=1.26.0
+tifffile>=2024.1.0
+# Optional macOS native window shell:
+# pywebview>=5.0
+# pyobjc>=10.0
