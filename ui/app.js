@@ -1,9 +1,9 @@
-// LioDesktop UI 逻辑: 状态灯/雷达/问答/核验台/演示模式/设置
+// LioDesktop v0.3.0 UI 逻辑: 主题系统 / 原生对话框 / 安全 Markdown / 雷达 / 多轮流式问答 / 核验台 / 返图合版 / 设置
 const $ = s => document.querySelector(s);
 const $$ = s => Array.from(document.querySelectorAll(s));
 
 /* =====================================================================
- * Toast: 非阻塞悬浮提示(替代 alert 与容易被忽略的静态小字)
+ * Toast: 非阻塞悬浮提示(配合 aria-live="polite")
  * =================================================================== */
 const TOAST_ICON = { success: "✓", error: "✕", warn: "!", info: "i" };
 function toast(msg, kind = "info", ms = 3200) {
@@ -11,8 +11,18 @@ function toast(msg, kind = "info", ms = 3200) {
   if (!box) return;
   const el = document.createElement("div");
   el.className = "toast " + kind;
-  el.innerHTML = `<span class="t-ico">${TOAST_ICON[kind] || "i"}</span><span class="t-msg"></span>`;
-  el.querySelector(".t-msg").textContent = msg;
+  const ico = document.createElement("span");
+  ico.className = "t-ico";
+  ico.setAttribute("aria-hidden", "true");
+  ico.textContent = TOAST_ICON[kind] || "i";
+  const body = document.createElement("span");
+  body.className = "t-msg";
+  body.textContent = msg;
+  el.append(ico, body);
+  // 最多同时展示 3 条 Toast, 防止连续操作时右下角堆叠遮挡内容
+  while (box.children.length >= 3) {
+    box.firstElementChild.remove();
+  }
   box.appendChild(el);
   const kill = () => {
     el.classList.add("out");
@@ -29,14 +39,17 @@ function toast(msg, kind = "info", ms = 3200) {
 let _errToastAt = 0;
 function reportClientError(kind, detail) {
   const now = Date.now();
-  if (now - _errToastAt > 8000) {   // 防轰炸: 8 秒内只提示一次
+  if (now - _errToastAt > 8000) {
     _errToastAt = now;
-    toast("检测到系统微小异常, 已自动记录错误日志", "warn", 4200);
+    toast("检测到系统微小异常，已自动记录错误日志", "warn", 4200);
   }
   try {
-    fetch("/api/client-error", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, detail: String(detail || "").slice(0, 1000) }) });
-  } catch (e) { /* 记录失败也不能再抛 */ }
+    fetch("/api/client-error", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, detail: String(detail || "").slice(0, 1000) }),
+    });
+  } catch (_) { /* 记录失败不能再抛 */ }
 }
 window.addEventListener("error", e => reportClientError("error", `${e.message} @ ${e.filename}:${e.lineno}`));
 window.addEventListener("unhandledrejection", e => {
@@ -45,25 +58,207 @@ window.addEventListener("unhandledrejection", e => {
 });
 
 /* =====================================================================
- * 通用工具
+ * 通用工具 & XSS 安全 Markdown 渲染(支持 GFM 表格 + 代码块复制 + 协议白名单)
  * =================================================================== */
 function escapeHtml(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
-function mdRender(text) {
-  let h = escapeHtml(text);
-  h = h.replace(/```(\w*)\n([\s\S]*?)```/g, "<pre><code>$2</code></pre>");
-  h = h.replace(/`([^`]+)`/g, "<code>$1</code>");
-  h = h.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
-  h = h.replace(/^### (.+)$/gm, "<h4>$1</h4>");
-  h = h.replace(/^## (.+)$/gm, "<h3>$1</h3>");
-  h = h.replace(/^- (.+)$/gm, "• $1");
-  h = h.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank">$1</a>');
-  h = h.replace(/\n/g, "<br>");
-  return h;
+
+function safeUrl(raw) {
+  const s = String(raw || "").trim();
+  if (/^(https?:\/\/|mailto:)/i.test(s)) return s;
+  return "";
 }
+
+const MD_SANITIZER_CFG = {
+  elements: [
+    "p", "br", "b", "strong", "i", "em", "code", "pre", "blockquote", "hr",
+    "h3", "h4", "ul", "ol", "li", "a", "div", "span", "button",
+    "table", "thead", "tbody", "tr", "th", "td",
+  ],
+  attributes: ["class", "href", "target", "rel", "type", "scope", "data-code-idx"],
+};
+
+function safeSetHtml(el, html) {
+  if (!el) return;
+  if ("setHTML" in Element.prototype) {
+    try {
+      el.setHTML(html, { sanitizer: MD_SANITIZER_CFG });
+      return;
+    } catch (_) { /* 某些实验版本配置不兼容时平滑回退 */ }
+  }
+  el.innerHTML = html;
+}
+
+function renderInlineMd(raw) {
+  const codeTokens = [];
+  let s = escapeHtml(raw);
+  // 保护行内代码不被后续粗体/斜体/链接规则破坏
+  s = s.replace(/`([^`]+)`/g, (_, code) => {
+    const idx = codeTokens.length;
+    codeTokens.push(`<code>${code}</code>`);
+    return `\u0000IC${idx}\u0000`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+    const clean = safeUrl(url.replace(/&amp;/g, "&"));
+    if (!clean) return label;
+    return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  s = s.replace(/\u0000IC(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
+  return s;
+}
+
+function parseTableRow(line) {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
+  return trimmed.split("|").map(c => c.trim());
+}
+
+function isTableSep(line) {
+  const t = line.trim();
+  if (!t.includes("|") || !t.includes("-")) return false;
+  return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(t);
+}
+
+function mdRender(text) {
+  const src = String(text == null ? "" : text).replace(/\r\n/g, "\n");
+  // 1. 提取围栏代码块, 保留原始换行与缩进
+  const codeBlocks = [];
+  const placeholderText = src.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+    const idx = codeBlocks.length;
+    const langLabel = escapeHtml(lang || "code");
+    const cleanCode = code.replace(/\n$/, "");
+    codeBlocks.push(
+      `<div class="md-code-wrap">` +
+        `<div class="md-code-head"><span>${langLabel}</span>` +
+        `<button type="button" class="md-code-copy">复制代码</button></div>` +
+        `<pre><code>${escapeHtml(cleanCode)}</code></pre>` +
+      `</div>`
+    );
+    return `\n\u0000CB${idx}\u0000\n`;
+  });
+
+  const lines = placeholderText.split("\n");
+  const out = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) { i += 1; continue; }
+
+    // 代码块占位符
+    const cbMatch = trimmed.match(/^\u0000CB(\d+)\u0000$/);
+    if (cbMatch) {
+      out.push(codeBlocks[Number(cbMatch[1])] || "");
+      i += 1;
+      continue;
+    }
+
+    // 水平线
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      out.push("<hr>");
+      i += 1;
+      continue;
+    }
+
+    // 标题
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      const level = trimmed.startsWith("###") ? "h4" : "h3";
+      const content = trimmed.replace(/^#{1,4}\s+/, "");
+      out.push(`<${level}>${renderInlineMd(content)}</${level}>`);
+      i += 1;
+      continue;
+    }
+
+    // GFM 表格
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = parseTableRow(lines[i]);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim()) {
+        bodyRows.push(parseTableRow(lines[i]));
+        i += 1;
+      }
+      const thHtml = headers.map(h => `<th scope="col">${renderInlineMd(h)}</th>`).join("");
+      const tbHtml = bodyRows.map(cols =>
+        `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(cols[ci] || "")}</td>`).join("")}</tr>`
+      ).join("");
+      out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${thHtml}</tr></thead><tbody>${tbHtml}</tbody></table></div>`);
+      continue;
+    }
+
+    // 引用块
+    if (trimmed.startsWith(">")) {
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        quoteLines.push(renderInlineMd(lines[i].trim().replace(/^>\s?/, "")));
+        i += 1;
+      }
+      out.push(`<blockquote>${quoteLines.join("<br>")}</blockquote>`);
+      continue;
+    }
+
+    // 无序列表(合并缩进续行, 防止软换行截断列表)
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        let itemText = lines[i].trim().replace(/^[-*•]\s+/, "");
+        i += 1;
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^[-*•]\s+/.test(lines[i].trim()) && !/^\d+[.、)]\s+/.test(lines[i].trim())) {
+          itemText += " " + lines[i].trim();
+          i += 1;
+        }
+        items.push(`<li>${renderInlineMd(itemText)}</li>`);
+      }
+      out.push(`<ul>${items.join("")}</ul>`);
+      continue;
+    }
+
+    // 有序列表(合并缩进续行, 保持连续编号 1. 2. 3.)
+    if (/^\d+[.、)]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^\d+[.、)]\s+/.test(lines[i].trim())) {
+        let itemText = lines[i].trim().replace(/^\d+[.、)]\s+/, "");
+        i += 1;
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^[-*•]\s+/.test(lines[i].trim()) && !/^\d+[.、)]\s+/.test(lines[i].trim())) {
+          itemText += " " + lines[i].trim();
+          i += 1;
+        }
+        items.push(`<li>${renderInlineMd(itemText)}</li>`);
+      }
+      out.push(`<ol>${items.join("")}</ol>`);
+      continue;
+    }
+
+    // 普通段落(合并连续非空普通行)
+    const para = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\u0000CB\d+\u0000$/.test(lines[i].trim()) &&
+      !/^#{1,4}\s+/.test(lines[i].trim()) &&
+      !/^[-*•]\s+/.test(lines[i].trim()) &&
+      !/^\d+[.、)]\s+/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith(">") &&
+      !/^(-{3,}|\*{3,}|_{3,})$/.test(lines[i].trim()) &&
+      !(lines[i].trim().includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+    ) {
+      para.push(renderInlineMd(lines[i]));
+      i += 1;
+    }
+    out.push(`<p>${para.join("<br>")}</p>`);
+  }
+
+  return `<div class="md-body">${out.join("")}</div>`;
+}
+
 function skeleton(n = 4) {
   return '<div class="skeleton">' + Array.from({ length: n }, () => `
     <div class="sk-card">
@@ -72,47 +267,254 @@ function skeleton(n = 4) {
       <div class="sk-line sk-60"></div>
     </div>`).join("") + "</div>";
 }
+
 function emptyState(icon, title, desc, tags = [], attr = "data-q") {
   const tagHtml = tags.length
-    ? `<div class="es-tags">${tags.map(t => `<button class="tag" ${attr}="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join("")}</div>`
+    ? `<div class="es-tags">${tags.map(t => `<button type="button" class="tag" ${attr}="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join("")}</div>`
     : "";
   return `<div class="empty-state">
-    <div class="es-icon">${icon}</div>
+    <div class="es-icon" aria-hidden="true">${icon}</div>
     <div class="es-title">${escapeHtml(title)}</div>
     <div class="es-desc">${escapeHtml(desc)}</div>${tagHtml}
   </div>`;
 }
+
 async function copyText(text) {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch (e) { /* 落到下面的兜底 */ }
+  } catch (_) { /* 落到兜底 */ }
   const ta = document.createElement("textarea");
   ta.value = text;
-  ta.style.position = "fixed"; ta.style.opacity = "0";
-  document.body.appendChild(ta); ta.select();
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
   let ok = false;
-  try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
   ta.remove();
   return ok;
 }
 
+function formatCount(n) {
+  const num = Number(n || 0);
+  if (num >= 1_000_000) return (num / 1_000_000).toFixed(1) + "M";
+  if (num >= 10_000) return (num / 1_000).toFixed(1) + "k";
+  return num.toLocaleString("en-US");
+}
+
 /* =====================================================================
- * 侧边栏切换
+ * 原生 <dialog closedby="any"> 弹窗与 Safari/WebKit Light-Dismiss 兜底
  * =================================================================== */
-$$(".nav-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    $$(".nav-btn").forEach(b => b.classList.remove("active"));
-    $$(".page").forEach(p => p.classList.remove("active"));
-    btn.classList.add("active");
-    $("#page-" + btn.dataset.page).classList.add("active");
-    if (btn.dataset.page === "radar" && !window._radarLoaded) loadNewModels();
-    if (btn.dataset.page === "models" && !window._modelsLoaded) {
-      window._modelsLoaded = true; loadModels(); loadVerifyHistory();
-    }
+function wireLightDismissDialog(dialog) {
+  if (!dialog) return;
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      const inside = (
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width
+      );
+      if (!inside) dialog.close();
+    });
+  }
+}
+
+function openDialog(dialog) {
+  if (!dialog) return;
+  if (typeof dialog.showModal === "function") {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute("open", "");
+  }
+}
+
+function closeDialog(dialog) {
+  if (!dialog) return;
+  if (typeof dialog.close === "function") {
+    if (dialog.open) dialog.close();
+  } else {
+    dialog.removeAttribute("open");
+  }
+}
+
+/* =====================================================================
+ * 外观主题系统 (Modern Web Guidance: color-scheme meta + light-dark())
+ * =================================================================== */
+const darkMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+const THEME_META = document.querySelector('meta[name="color-scheme"]');
+
+function getSystemScheme() {
+  return darkMedia && darkMedia.matches ? "dark" : "light";
+}
+
+function getStoredTheme() {
+  try {
+    const v = localStorage.getItem("color-scheme");
+    return v === "light" || v === "dark" ? v : "system";
+  } catch (_) {
+    return "system";
+  }
+}
+
+function getRenderedScheme() {
+  const stored = getStoredTheme();
+  return stored === "system" ? getSystemScheme() : stored;
+}
+
+function syncThemeControls() {
+  const mode = getStoredTheme();
+  const sys = getSystemScheme();
+  const sysLabel = $("#theme-opt-system-text");
+  if (sysLabel) {
+    sysLabel.textContent = `跟随系统（当前${sys === "dark" ? "深色" : "浅色"}）`;
+  }
+  $$('input[name="theme-mode"]').forEach(radio => {
+    radio.checked = radio.value === mode;
   });
+  const toggleLabel = $("#theme-toggle-label");
+  if (toggleLabel) {
+    const rendered = getRenderedScheme();
+    toggleLabel.textContent = rendered === "dark" ? "切换至浅色主题" : "切换至深色主题";
+  }
+}
+
+function applyTheme(mode, { persistServer = false } = {}) {
+  const normalized = (mode === "light" || mode === "dark") ? mode : "system";
+  try {
+    if (normalized === "system") {
+      localStorage.removeItem("color-scheme");
+    } else {
+      localStorage.setItem("color-scheme", normalized);
+    }
+  } catch (_) { /* 隐私模式不可写 localStorage 时仍更新 DOM */ }
+  if (THEME_META) {
+    THEME_META.content = normalized === "system" ? "light dark" : normalized;
+  }
+  syncThemeControls();
+  if (persistServer) {
+    fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ theme: normalized }),
+    }).catch(() => {});
+  }
+}
+
+if (darkMedia && typeof darkMedia.addEventListener === "function") {
+  darkMedia.addEventListener("change", () => {
+    // 遵循规范: 系统变化时只刷新显示文本, 绝不擅自清除用户已固定的覆盖值
+    syncThemeControls();
+  });
+}
+
+window.addEventListener("storage", e => {
+  if (e.key === "color-scheme") {
+    applyTheme(getStoredTheme(), { persistServer: false });
+  }
+});
+
+$("#theme-toggle").addEventListener("click", () => {
+  const target = getRenderedScheme() === "dark" ? "light" : "dark";
+  const sys = getSystemScheme();
+  // 目标与系统一致时回归 system(不隐式锁死), 否则显式存储目标
+  const next = target === sys ? "system" : target;
+  applyTheme(next, { persistServer: true });
+  toast(next === "system" ? "已切回跟随系统主题" : `已切换至${next === "dark" ? "深色" : "浅色"}主题`, "info", 2000);
+});
+
+$$('input[name="theme-mode"]').forEach(radio => {
+  radio.addEventListener("change", () => {
+    if (!radio.checked) return;
+    applyTheme(radio.value, { persistServer: true });
+  });
+});
+
+/* =====================================================================
+ * 侧边栏切换 + 文档标题同步 + 快捷键
+ * =================================================================== */
+const PAGE_META = {
+  radar:    { title: "资讯雷达",     focus: "#radar-q" },
+  chat:     { title: "AI 问答",      focus: "#chat-input" },
+  models:   { title: "模型情报",     focus: "#verify-text" },
+  pipeline: { title: "返图合版",     focus: "#pipe-input-dir" },
+  settings: { title: "设置",         focus: "#p-name" },
+};
+const PAGE_ORDER = ["radar", "chat", "models", "pipeline", "settings"];
+
+function switchPage(page) {
+  if (!PAGE_META[page]) return;
+  $$(".nav-btn").forEach(b => {
+    const active = b.dataset.page === page;
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
+  $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + page));
+  const meta = PAGE_META[page];
+  $("#page-heading").textContent = meta.title;
+  document.title = `${meta.title} · LioDesktop`;
+
+  if (page === "radar" && !window._radarLoaded) loadNewModels();
+  if (page === "models" && !window._modelsLoaded) {
+    window._modelsLoaded = true;
+    loadModels();
+    loadVerifyHistory();
+  }
+}
+
+$$(".nav-btn").forEach(btn => {
+  btn.addEventListener("click", () => switchPage(btn.dataset.page));
+});
+
+const SHORTCUTS_MODAL = $("#shortcuts-modal");
+const MANIFEST_MODAL = $("#pipe-manifest-modal");
+wireLightDismissDialog(SHORTCUTS_MODAL);
+wireLightDismissDialog(MANIFEST_MODAL);
+
+$("#shortcuts-btn").addEventListener("click", () => openDialog(SHORTCUTS_MODAL));
+$("#shortcuts-modal-close").addEventListener("click", () => closeDialog(SHORTCUTS_MODAL));
+
+document.addEventListener("keydown", e => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && /^[1-5]$/.test(e.key)) {
+    e.preventDefault();
+    switchPage(PAGE_ORDER[Number(e.key) - 1]);
+    return;
+  }
+  if (mod && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const activeBtn = $(".nav-btn.active");
+    const page = activeBtn ? activeBtn.dataset.page : "radar";
+    const target = $(PAGE_META[page].focus);
+    if (target) { target.focus(); if (target.select) target.select(); }
+    return;
+  }
+  const tag = (e.target && e.target.tagName || "").toUpperCase();
+  if (!mod && e.key === "?" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+    e.preventDefault();
+    openDialog(SHORTCUTS_MODAL);
+  }
+});
+
+// 代码块复制事件委托(聊天区与核验报告共用)
+document.addEventListener("click", async e => {
+  const btn = e.target.closest(".md-code-copy");
+  if (!btn) return;
+  const codeEl = btn.closest(".md-code-wrap")?.querySelector("pre code");
+  if (!codeEl) return;
+  const ok = await copyText(codeEl.textContent || "");
+  if (ok) {
+    btn.textContent = "已复制 ✓";
+    setTimeout(() => { btn.textContent = "复制代码"; }, 1800);
+  } else {
+    toast("复制失败，请手动选中代码", "warn");
+  }
 });
 
 /* =====================================================================
@@ -126,34 +528,38 @@ const STATUS_TEXT = {
   unknown: "未知 · 尚未探测",
 };
 const STATUS_TIP = {
-  github: "GitHub 雷达数据源(api.github.com)\n用于搜索近 7 天新项目与官方仓库",
+  github: "GitHub 雷达数据源(api.github.com)\n用于搜索近 7-30 天新项目与官方仓库",
   models: "HuggingFace 模型库(huggingface.co)\n用于新模型追踪与核验证据采集",
   llm: "大模型服务\n在线 = 已配置可用的 API Key 或本地 Ollama",
   core: "内置内核(Flask + waitress, 仅监听 127.0.0.1)\n离线时请重启应用",
 };
+
 async function refreshStatus() {
   try {
     const r = await fetch("/status");
     const d = await r.json();
     for (const [name, st] of Object.entries(d)) {
-      if (name === "network") continue;
+      if (name === "network" || name === "demo") continue;
       const dot = $("#dot-" + name);
-      const status = (st && st.status) || "unknown";
+      const status = typeof st === "string" ? st : ((st && st.status) || "unknown");
       if (dot) dot.className = "dot " + status;
       const row = document.querySelector(`.status-row[data-svc="${name}"]`);
       if (row) {
         const err = st && st.error ? `\n最近错误: ${st.error}` : "";
-        row.dataset.tip = `${STATUS_TIP[name] || name}\n当前状态: ${STATUS_TEXT[status] || status}${err}`;
+        const demoNote = d.demo && (name === "github" || name === "models") ? "（演示模式内置库）" : "";
+        row.dataset.tip = `${STATUS_TIP[name] || name}\n当前状态: ${STATUS_TEXT[status] || status}${demoNote}${err}`;
       }
     }
     const net = d.network || {};
     $("#dot-core").className = "dot online";
     const coreRow = document.querySelector('.status-row[data-svc="core"]');
     if (coreRow) coreRow.dataset.tip = STATUS_TIP.core + "\n当前状态: 在线 · 内核已就绪";
-    $("#net-mode").textContent = net.mode === "proxy"
-      ? `网络: 走代理 ${net.proxy}`
-      : "网络: 直连(未使用代理)";
-  } catch (e) { $("#dot-core").className = "dot error"; }
+    $("#net-mode").textContent = d.demo
+      ? "网络: 演示模式(离线可用)"
+      : (net.mode === "proxy" ? `网络: 代理 ${net.proxy}` : "网络: 直连(未使用代理)");
+  } catch (_) {
+    $("#dot-core").className = "dot error";
+  }
 }
 
 async function loadConfig() {
@@ -165,8 +571,15 @@ async function loadConfig() {
       const el = $("#proxy-input");
       if (el && !el.value) el.value = d.proxy;
     }
+    if (d.github_token_configured) {
+      const ghEl = $("#gh-token-input");
+      if (ghEl) ghEl.placeholder = "已配置 GitHub Token（留空保持现状）";
+    }
+    if (d.theme && getStoredTheme() === "system" && (d.theme === "dark" || d.theme === "light")) {
+      applyTheme(d.theme, { persistServer: false });
+    }
     setDemoUI(!!d.demo_mode);
-  } catch (e) { /* 配置读不到不阻塞界面 */ }
+  } catch (_) { /* 忽略 */ }
 }
 
 async function loadProviderBadge() {
@@ -174,13 +587,17 @@ async function loadProviderBadge() {
     const r = await fetch("/api/providers");
     const d = await r.json();
     const badge = $("#provider-badge");
-    if (!d.ok || !d.active) { badge.textContent = "未配置供应商"; badge.className = "provider-badge none"; return; }
+    if (!d.ok || !d.active) {
+      badge.textContent = "未配置供应商";
+      badge.className = "provider-badge none";
+      return;
+    }
     const cur = (d.providers || []).find(p => p.name === d.active) || {};
-    const ok = cur.has_key || (cur.base_url || "").includes("127.0.0.1");
-    badge.textContent = `${d.active}${ok ? " · 已就绪" : " · 缺 Key"}`;
+    const ok = cur.has_key || (cur.base_url || "").includes("127.0.0.1") || (cur.base_url || "").includes("localhost");
+    badge.textContent = `${cur.label || d.active}${ok ? " · 已就绪" : " · 缺 Key"}`;
     badge.className = "provider-badge" + (ok ? "" : " none");
     badge.title = `${cur.base_url || ""}\n模型: ${cur.model || "-"}\n${ok ? "可用于真实问答与核验" : "尚未配置 API Key"}`;
-  } catch (e) { /* 忽略 */ }
+  } catch (_) { /* 忽略 */ }
 }
 
 /* =====================================================================
@@ -202,6 +619,7 @@ function setDemoUI(active) {
     hint.textContent = active ? "演示模式已开启 ✓" : "";
   }
 }
+
 async function demoLoad(showToast = true) {
   const btn = $("#demo-toggle");
   if (btn) btn.disabled = true;
@@ -211,14 +629,21 @@ async function demoLoad(showToast = true) {
     if (!d.ok) { toast(d.message || "演示数据加载失败", "error"); return; }
     setDemoUI(true);
     const s = d.stats || {};
-    if (showToast) toast(`演示数据已就绪: ${s.radar} 条资讯 · ${s.verify} 份核验报告 · ${s.chat} 轮问答`, "success", 4200);
-    // 刷新各页, 让演示数据立刻可见
-    window._radarLoaded = true; window._modelsLoaded = true;
-    loadNewModels(); loadModels(); loadVerifyHistory(); loadChatHistory(); loadConfig();
+    if (showToast) toast(`演示数据已就绪：${s.radar} 条资讯 · ${s.verify} 份核验报告 · ${s.chat} 轮问答`, "success", 4200);
+    window._radarLoaded = true;
+    window._modelsLoaded = true;
+    loadNewModels();
+    loadModels();
+    loadVerifyHistory();
+    loadChatHistory();
+    loadConfig();
   } catch (e) {
     toast("演示数据加载失败: " + e.message, "error");
-  } finally { if (btn) btn.disabled = false; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
+
 async function demoClear(showToast = true) {
   try {
     const r = await fetch("/api/demo/clear", { method: "POST" });
@@ -228,130 +653,323 @@ async function demoClear(showToast = true) {
     if (showToast) toast(d.message || "已退出演示模式", "success");
     window._radarLoaded = false;
     $("#radar-list").innerHTML = "";
-    loadNewModels(); loadModels(); loadVerifyHistory(); loadChatHistory(); loadConfig();
-  } catch (e) { toast("退出演示失败: " + e.message, "error"); }
+    loadNewModels();
+    loadModels();
+    loadVerifyHistory();
+    loadChatHistory();
+    loadConfig();
+  } catch (e) {
+    toast("退出演示失败: " + e.message, "error");
+  }
+}
+
+/* =====================================================================
+ * 跨页联动: 一键核验 / 一键问 AI
+ * =================================================================== */
+function jumpToVerify(text) {
+  switchPage("models");
+  $("#verify-text").value = text;
+  doVerify();
+}
+
+function jumpToAskAI(question) {
+  switchPage("chat");
+  $("#chat-input").value = question;
+  sendChat();
 }
 
 /* =====================================================================
  * 资讯雷达
  * =================================================================== */
+let LAST_RADAR_ITEMS = [];
+
 function renderRepos(items) {
+  LAST_RADAR_ITEMS = items || [];
   const box = $("#radar-list");
+  const countEl = $("#radar-count");
+  if (countEl) {
+    countEl.textContent = items.length ? `共 ${items.length} 个项目` : "";
+  }
   if (!items.length) {
-    box.innerHTML = emptyState("🛰", "这里还没有情报",
-      "试试用关键词搜索, 或者点下面任意一个热词看看最近的开源动态。",
-      ["qwen", "deepseek", "agent", "llm", "MoE"]);
+    box.innerHTML = emptyState(
+      "🛰",
+      "这里还没有情报",
+      "试试用关键词搜索，或者点下面任意一个热词看看最近的开源动态。",
+      ["qwen", "deepseek", "agent", "llm", "MoE"]
+    );
     bindRadarTags(box);
     return;
   }
-  box.innerHTML = items.map(it => `
-    <div class="card">
-      <h4><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener">${escapeHtml(it.name)}</a></h4>
-      <div class="desc">${escapeHtml(it.desc || "—")}</div>
-      <div class="meta">
-        <span class="stars">★ ${it.stars}</span>
-        <span>${escapeHtml(it.lang || "")}</span>
-        <span>创建 ${escapeHtml(it.created || "")}</span>
-        <span>更新 ${escapeHtml(it.pushed || "")}</span>
-      </div>
-    </div>`).join("");
+  box.innerHTML = items.map((it, idx) => {
+    const topics = (it.topics || []).slice(0, 3)
+      .map(t => `<span class="topic-pill">${escapeHtml(t)}</span>`).join("");
+    const safeLink = safeUrl(it.url) || "#";
+    return `
+      <article class="card">
+        <div class="card-top">
+          <h4><a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.name)}</a></h4>
+          <div class="card-actions">
+            <button type="button" class="mini radar-verify-btn" data-idx="${idx}" title="用核验台验证此项目">🔬 核验</button>
+            <button type="button" class="mini radar-ask-btn" data-idx="${idx}" title="让 AI 解读此项目">💬 问 AI</button>
+          </div>
+        </div>
+        <div class="desc">${escapeHtml(it.desc || "—")}</div>
+        <div class="meta">
+          <span class="stars">★ ${formatCount(it.stars)}</span>
+          ${it.lang ? `<span>${escapeHtml(it.lang)}</span>` : ""}
+          <span>创建 ${escapeHtml(it.created || "-")}</span>
+          <span>更新 ${escapeHtml(it.pushed || "-")}</span>
+          ${topics}
+        </div>
+      </article>`;
+  }).join("");
+
+  box.querySelectorAll(".radar-verify-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const it = LAST_RADAR_ITEMS[Number(btn.dataset.idx)];
+      if (!it) return;
+      jumpToVerify(`核验开源项目 ${it.name}：${it.desc || "真实性与核心能力评估"}`);
+    });
+  });
+  box.querySelectorAll(".radar-ask-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const it = LAST_RADAR_ITEMS[Number(btn.dataset.idx)];
+      if (!it) return;
+      jumpToAskAI(`请帮我快速解读开源项目 ${it.name}（${it.desc || ""}），它的核心亮点、技术定位和适用场景是什么？`);
+    });
+  });
 }
+
 function bindRadarTags(root) {
   root.querySelectorAll("[data-q]").forEach(b => b.addEventListener("click", () => {
     $("#radar-q").value = b.dataset.q;
     $("#radar-search").click();
   }));
 }
+
 async function radarFetch(qs, label) {
   $("#radar-list").innerHTML = skeleton(4);
   try {
     const r = await fetch("/api/radar?" + qs);
     const d = await r.json();
     if (!d.ok) {
-      $("#radar-list").innerHTML = emptyState("⚠️", "这次没取到数据",
-        (d.message || "数据源暂时不可达。可以点右上角「🎭 加载演示数据」先看内置精选情报。"),
-        ["qwen", "deepseek"], "data-q");
+      $("#radar-list").innerHTML = emptyState(
+        "⚠️",
+        "这次没取到数据",
+        d.message || "数据源暂时不可达。可以点右上角「🎭 加载演示数据」先看内置精选情报。",
+        ["qwen", "deepseek"],
+        "data-q"
+      );
       bindRadarTags($("#radar-list"));
       return;
     }
     renderRepos(d.items || []);
-    if (d.demo) toast("演示模式: 当前展示内置精选情报", "info", 2600);
+    if (d.demo) toast("演示模式：当前展示内置精选情报", "info", 2400);
     else if (!(d.items || []).length) toast(`${label} 没有匹配结果`, "info", 2400);
-  } catch (e) {
-    $("#radar-list").innerHTML = emptyState("📡", "网络不可达",
+  } catch (_) {
+    $("#radar-list").innerHTML = emptyState(
+      "📡",
+      "网络不可达",
       "当前无法连接外网。演示数据可以在完全离线的环境下展示完整情报能力。",
-      ["qwen", "deepseek"], "data-q");
+      ["qwen", "deepseek"],
+      "data-q"
+    );
     bindRadarTags($("#radar-list"));
   }
 }
-function loadNewModels() { window._radarLoaded = true; return radarFetch("days=7", "近 7 天新项目"); }
-$("#radar-new").addEventListener("click", loadNewModels);
+
+function currentRadarParams() {
+  const days = ($("#radar-days") && $("#radar-days").value) || "7";
+  const sort = ($("#radar-sort") && $("#radar-sort").value) || "stars";
+  return { days, sort };
+}
+
+function loadNewModels() {
+  window._radarLoaded = true;
+  const { days, sort } = currentRadarParams();
+  return radarFetch(`days=${encodeURIComponent(days)}&sort=${encodeURIComponent(sort)}`, `近 ${days} 天新项目`);
+}
+
+$("#radar-new").addEventListener("click", () => {
+  $("#radar-q").value = "";
+  loadNewModels();
+});
 $("#radar-search").addEventListener("click", () => {
   const q = $("#radar-q").value.trim();
-  if (!q) { toast("请先输入搜索关键词", "warn", 2200); return; }
-  radarFetch("q=" + encodeURIComponent(q), "搜索");
+  const { sort } = currentRadarParams();
+  if (!q) { loadNewModels(); return; }
+  radarFetch(`q=${encodeURIComponent(q)}&sort=${encodeURIComponent(sort)}`, "搜索");
 });
-$("#radar-q").addEventListener("keydown", e => { if (e.key === "Enter") $("#radar-search").click(); });
+$("#radar-days").addEventListener("change", () => {
+  if (!$("#radar-q").value.trim()) loadNewModels();
+});
+$("#radar-sort").addEventListener("change", () => {
+  const q = $("#radar-q").value.trim();
+  if (q) $("#radar-search").click();
+  else loadNewModels();
+});
+$("#radar-q").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) $("#radar-search").click();
+});
 bindRadarTags(document);
 
 /* =====================================================================
- * 聊天(带历史 + Markdown)
+ * 聊天(多轮上下文 + 流式输出 + AbortController 停止 + IME 防误触 + 一键复制)
  * =================================================================== */
-function addMsg(who, text, time) {
+let CHAT_TURNS = [];
+let CHAT_ABORT = null;
+const CHAT_STARTERS = [
+  "MoE 和稠密模型到底差在哪？为什么大家都在做 MoE？",
+  "帮我判断一下：Qwen2.5-72B 和 DeepSeek-V3 该怎么选？",
+  "现场演示时没有网络也没有 API Key，怎么保证不翻车？",
+];
+
+function addMsg(who, text, time = "") {
   const m = document.createElement("div");
   m.className = "msg " + who;
-  m.innerHTML = mdRender(text);
-  if (time) {
-    const t = document.createElement("div");
-    t.className = "msg-time"; t.textContent = time;
-    m.appendChild(t);
+  const bodyEl = document.createElement("div");
+  bodyEl.className = "msg-content";
+  safeSetHtml(bodyEl, mdRender(text));
+  m.appendChild(bodyEl);
+
+  const foot = document.createElement("div");
+  foot.className = "msg-foot";
+  const timeEl = document.createElement("span");
+  timeEl.textContent = time;
+  foot.appendChild(timeEl);
+
+  if (who === "bot") {
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "msg-copy-btn";
+    copyBtn.textContent = "📋 复制";
+    copyBtn.addEventListener("click", async () => {
+      const raw = m.dataset.raw || bodyEl.textContent || "";
+      const ok = await copyText(raw);
+      if (ok) {
+        copyBtn.textContent = "已复制 ✓";
+        setTimeout(() => { copyBtn.textContent = "📋 复制"; }, 1800);
+      }
+    });
+    foot.appendChild(copyBtn);
   }
+
+  m.dataset.raw = text;
+  m.appendChild(foot);
   $("#chat-box").appendChild(m);
-  $("#chat-box").scrollTop = 99999;
+  scrollChat();
   return m;
 }
+
+function renderChatEmpty() {
+  const box = $("#chat-box");
+  box.innerHTML = emptyState(
+    "💬",
+    "开始一段新对话",
+    "支持 SSE 逐块流式输出、GFM 对比表格与代码块复制；可随时切换供应商或在演示模式下离线体验。",
+    CHAT_STARTERS,
+    "data-starter"
+  );
+  box.querySelectorAll("[data-starter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      $("#chat-input").value = btn.dataset.starter;
+      sendChat();
+    });
+  });
+}
+
 async function loadChatHistory() {
   try {
     const r = await fetch("/api/history?kind=chat&limit=20");
     const d = await r.json();
+    CHAT_TURNS = [];
     if (!d.ok || !d.items.length) {
-      $("#chat-box").innerHTML = emptyState("💬", "还没有对话记录",
-        "直接问点别的也行, 比如「MoE 和稠密模型差在哪」「Qwen2.5-72B 和 DeepSeek-V3 怎么选」。");
+      renderChatEmpty();
       return;
     }
     const items = d.items.slice().reverse();
-    $("#chat-box").innerHTML = '<div class="msg-time" style="text-align:center">— 历史记录 —</div>';
-    items.forEach(it => { addMsg("user", it.query, it.time); addMsg("bot", it.result, ""); });
-  } catch (e) { /* 历史读不到不影响当前会话 */ }
+    $("#chat-box").innerHTML = '<div class="chat-divider">— 历史记录 —</div>';
+    items.forEach(it => {
+      addMsg("user", it.query, it.time);
+      addMsg("bot", it.result, "");
+      CHAT_TURNS.push({ role: "user", content: it.query });
+      CHAT_TURNS.push({ role: "assistant", content: it.result });
+    });
+    CHAT_TURNS = CHAT_TURNS.slice(-20);
+  } catch (_) { /* 历史读不到不影响当前会话 */ }
 }
+
+function setStreamingUI(streaming) {
+  const sendBtn = $("#chat-send");
+  const stopBtn = $("#chat-stop");
+  if (sendBtn) sendBtn.disabled = streaming;
+  if (stopBtn) stopBtn.hidden = !streaming;
+}
+
+function autoResizeChatInput() {
+  const ta = $("#chat-input");
+  if (!ta) return;
+  ta.style.height = "auto";
+  ta.style.height = Math.min(ta.scrollHeight, 140) + "px";
+}
+
 async function sendChat() {
-  const q = $("#chat-input").value.trim();
-  if (!q) return;
+  const ta = $("#chat-input");
+  const q = ta.value.trim();
+  if (!q || CHAT_ABORT) return;
   if ($("#chat-box").querySelector(".empty-state")) $("#chat-box").innerHTML = "";
+
+  const useContext = $("#chat-context-toggle") ? $("#chat-context-toggle").checked : true;
+  const historyPayload = useContext ? CHAT_TURNS.slice(-12) : [];
+
   addMsg("user", q);
   const wait = addMsg("bot", "");
-  $("#chat-input").value = "";
+  const bodyEl = wait.querySelector(".msg-content");
+  ta.value = "";
+  autoResizeChatInput();
+
   const cursor = document.createElement("span");
   cursor.className = "stream-cursor";
-  wait.appendChild(cursor);
+  bodyEl.appendChild(cursor);
+
   let full = "";
-  const render = () => { wait.innerHTML = mdRender(full); wait.appendChild(cursor); scrollChat(); };
-  const renderFinal = () => { wait.innerHTML = mdRender(full); scrollChat(); };
+  const render = () => {
+    safeSetHtml(bodyEl, mdRender(full));
+    bodyEl.appendChild(cursor);
+    wait.dataset.raw = full;
+    scrollChat();
+  };
+  const renderFinal = () => {
+    cursor.remove();
+    safeSetHtml(bodyEl, mdRender(full));
+    wait.dataset.raw = full;
+    scrollChat();
+  };
+
+  CHAT_ABORT = new AbortController();
+  setStreamingUI(true);
+
   try {
-    const r = await fetch("/api/chat/stream", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ q }) });
+    const r = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q, history: historyPayload }),
+      signal: CHAT_ABORT.signal,
+    });
     if (!r.ok || !r.body) throw new Error("http " + r.status);
     const reader = r.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
     let isDemo = false;
+
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n\n")) >= 0) {
-        const rawEvent = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        const rawEvent = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
         const lines = rawEvent.split("\n");
         const eventName = (lines.find(l => l.startsWith("event: ")) || "").slice(7).trim();
         const data = (lines.find(l => l.startsWith("data: ")) || "").slice(6).trim();
@@ -359,15 +977,16 @@ async function sendChat() {
         if (eventName === "error") {
           const err = JSON.parse(data);
           cursor.remove();
-          wait.textContent = "⚠ " + (err.message || err.code || "请求失败");
+          bodyEl.textContent = "⚠ " + (err.message || err.code || "请求失败");
           wait.className = "msg bot err";
           toast(err.message || "问答失败", "error");
           return;
         }
         if (data === "[DONE]") {
-          cursor.remove();
           renderFinal();
-          if (isDemo) toast("演示模式: 该回答来自内置问答库", "info", 2600);
+          CHAT_TURNS.push({ role: "user", content: q }, { role: "assistant", content: full });
+          CHAT_TURNS = CHAT_TURNS.slice(-20);
+          if (isDemo) toast("演示模式：该回答来自内置问答库", "info", 2400);
           return;
         }
         const d = JSON.parse(data);
@@ -376,28 +995,89 @@ async function sendChat() {
       }
     }
     cursor.remove();
-    if (!full) { wait.textContent = "⚠ 空回复"; wait.className = "msg bot err"; }
+    if (!full) {
+      bodyEl.textContent = "⚠ 空回复";
+      wait.className = "msg bot err";
+    } else {
+      renderFinal();
+      CHAT_TURNS.push({ role: "user", content: q }, { role: "assistant", content: full });
+      CHAT_TURNS = CHAT_TURNS.slice(-20);
+    }
   } catch (e) {
     cursor.remove();
-    wait.innerHTML = full ? mdRender(full) + "<br>⚠ 连接中断" : "⚠ 网络错误";
-    wait.className = "msg bot err";
+    if (e.name === "AbortError") {
+      full = full ? `${full}\n\n_(已停止生成)_` : "_(已取消生成)_";
+      renderFinal();
+      toast("已停止生成", "info", 1800);
+    } else {
+      bodyEl.innerHTML = full ? mdRender(full) + "<p>⚠ 连接中断</p>" : "<p>⚠ 网络错误</p>";
+      wait.className = "msg bot err";
+    }
+  } finally {
+    CHAT_ABORT = null;
+    setStreamingUI(false);
   }
 }
+
 function scrollChat() {
-  $("#chat-box").scrollTop = 99999;
+  const box = $("#chat-box");
+  if (box) box.scrollTop = box.scrollHeight;
 }
+
 $("#chat-send").addEventListener("click", sendChat);
-$("#chat-input").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
+$("#chat-stop").addEventListener("click", () => {
+  if (CHAT_ABORT) {
+    try { CHAT_ABORT.abort(); } catch (_) {}
+  }
+});
+$("#chat-input").addEventListener("input", autoResizeChatInput);
+$("#chat-input").addEventListener("keydown", e => {
+  // 防中文输入法选词按 Enter 误发送
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    sendChat();
+  }
+});
+$("#chat-new-btn").addEventListener("click", () => {
+  CHAT_TURNS = [];
+  if (!$("#chat-box").querySelector(".empty-state")) {
+    const div = document.createElement("div");
+    div.className = "chat-divider";
+    div.textContent = "— 已开启新对话（上下文已重置） —";
+    $("#chat-box").appendChild(div);
+    scrollChat();
+  }
+  toast("已开启新对话，下一轮不再携带旧上下文", "info", 2200);
+});
+$("#chat-clear-btn").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/history/clear", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "chat" }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      CHAT_TURNS = [];
+      renderChatEmpty();
+      toast(`已清空 ${d.removed || 0} 条聊天历史`, "success", 2400);
+    }
+  } catch (e) {
+    toast("清空历史失败: " + e.message, "error");
+  }
+});
 
 /* =====================================================================
- * 核验台: 结构化报告
+ * 核验台: 结构化报告 + 可恢复历史 + HuggingFace 模型追踪
  * =================================================================== */
 let LAST_VERIFY = null;
+let LAST_MODELS_ITEMS = [];
+let VERIFY_HIST_CACHE = [];
 
 function renderReport(d) {
   const box = $("#verify-result");
-  if (!d.ok) {
-    box.innerHTML = emptyState("⚠️", "核验没能完成", d.message || "服务暂时不可用, 请稍后重试。");
+  if (!d || !d.ok) {
+    box.innerHTML = emptyState("⚠️", "核验没能完成", (d && d.message) || "服务暂时不可用，请稍后重试。");
     return;
   }
   LAST_VERIFY = d;
@@ -405,12 +1085,15 @@ function renderReport(d) {
   const models = (d.models || []).join(" / ") || "未识别";
   const points = (d.key_points || []).map(p => `<li>${escapeHtml(p)}</li>`).join("");
   const angles = (d.inquiry_angles || []).map(a => `<li>${escapeHtml(a)}</li>`).join("");
-  const sources = (d.sources || []).map(s => `
-    <a class="vr-source${String(s.kind || "").includes("miss") ? " miss" : ""}"
-       href="${escapeHtml(s.url)}" target="_blank" rel="noopener">
-      <div class="vs-label">${escapeHtml(s.label)}</div>
-      <div class="vs-detail">${escapeHtml(s.detail)}</div>
-    </a>`).join("");
+  const sources = (d.sources || []).map(s => {
+    const href = safeUrl(s.url) || "#";
+    return `
+      <a class="vr-source${String(s.kind || "").includes("miss") ? " miss" : ""}"
+         href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">
+        <div class="vs-label">${escapeHtml(s.label)}</div>
+        <div class="vs-detail">${escapeHtml(s.detail)}</div>
+      </a>`;
+  }).join("");
   const evidence = (d.evidence || []).length
     ? `<div class="vr-section">
          <div class="vr-section-title">原始证据记录</div>
@@ -418,18 +1101,18 @@ function renderReport(d) {
        </div>` : "";
 
   box.innerHTML = `
-    <div class="verify-report">
+    <article class="verify-report">
       <div class="vr-head">
         <div class="vr-badge ${escapeHtml(rating.level)}">${escapeHtml(rating.badge)}</div>
         <div class="vr-conf">
-          <span>置信度 ${rating.confidence}%</span>
-          <span class="vr-bar"><i style="width:${Number(rating.confidence) || 0}%"></i></span>
+          <span>置信度 ${Number(rating.confidence) || 0}%</span>
+          <span class="vr-bar"><i style="width:${Math.max(0, Math.min(100, Number(rating.confidence) || 0))}%"></i></span>
           <span class="vr-models">识别模型: ${escapeHtml(models)}</span>
           ${d.demo ? '<span class="vr-demo-flag">演示数据</span>' : ""}
         </div>
         <div class="vr-actions">
-          <button id="vr-copy-md">📋 复制 Markdown 报告</button>
-          <button id="vr-copy-news" class="primary">📢 导出快讯播报稿</button>
+          <button type="button" id="vr-copy-md">📋 复制 Markdown 报告</button>
+          <button type="button" id="vr-copy-news" class="primary">📢 导出快讯播报稿</button>
         </div>
       </div>
       <div class="vr-body">
@@ -442,7 +1125,7 @@ function renderReport(d) {
           <ul class="vr-points">${points}</ul>
         </div>` : ""}
         ${sources ? `<div class="vr-section">
-          <div class="vr-section-title">证据链溯源 (点击可跳转官方来源)</div>
+          <div class="vr-section-title">证据链溯源 (点击跳转官方来源)</div>
           <div class="vr-sources">${sources}</div>
         </div>` : ""}
         ${angles ? `<div class="vr-section">
@@ -451,12 +1134,15 @@ function renderReport(d) {
         </div>` : ""}
         ${d.report ? `<div class="vr-section">
           <div class="vr-section-title">详细分析</div>
-          <div class="vr-report">${mdRender(d.report)}</div>
+          <div class="vr-report" id="vr-report-md"></div>
         </div>` : ""}
         ${evidence}
       </div>
-    </div>`;
+    </article>`;
 
+  if (d.report) {
+    safeSetHtml($("#vr-report-md"), mdRender(d.report));
+  }
   $("#vr-copy-md").addEventListener("click", () => exportReport("markdown", "已复制 Markdown 核验报告 📋"));
   $("#vr-copy-news").addEventListener("click", () => exportReport("broadcast", "已复制 50 秒快讯播报稿 📢"));
 }
@@ -464,14 +1150,18 @@ function renderReport(d) {
 async function exportReport(format, okMsg) {
   if (!LAST_VERIFY) return;
   try {
-    const r = await fetch("/api/verify/export", { method: "POST",
+    const r = await fetch("/api/verify/export", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ result: LAST_VERIFY, format }) });
+      body: JSON.stringify({ result: LAST_VERIFY, format }),
+    });
     const d = await r.json();
     if (!d.ok) { toast(d.message || "导出失败", "error"); return; }
     const ok = await copyText(d.content);
-    toast(ok ? okMsg : "复制失败, 请手动选中文本复制", ok ? "success" : "warn");
-  } catch (e) { toast("导出失败: " + e.message, "error"); }
+    toast(ok ? okMsg : "复制失败，请手动选中文本复制", ok ? "success" : "warn");
+  } catch (e) {
+    toast("导出失败: " + e.message, "error");
+  }
 }
 
 async function doVerify() {
@@ -479,17 +1169,28 @@ async function doVerify() {
   if (!t) { toast("请先贴上要核验的传闻内容", "warn", 2200); return; }
   $("#verify-result").innerHTML = skeleton(3);
   const btn = $("#verify-btn");
-  btn.disabled = true; btn.textContent = "核验中…";
+  btn.disabled = true;
+  btn.textContent = "核验中…";
   try {
-    const r = await fetch("/api/verify", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: t }) });
+    const r = await fetch("/api/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: t }),
+    });
     renderReport(await r.json());
-  } catch (e) {
-    $("#verify-result").innerHTML = emptyState("📡", "网络不可达", "核验需要联网采集证据, 请检查网络或开启演示模式。");
-  } finally { btn.disabled = false; btn.textContent = "核验"; loadVerifyHistory(); }
+  } catch (_) {
+    $("#verify-result").innerHTML = emptyState("📡", "网络不可达", "核验需要联网采集证据，请检查网络或开启演示模式。");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "开始核验";
+    loadVerifyHistory();
+  }
 }
+
 $("#verify-btn").addEventListener("click", doVerify);
-$("#verify-text").addEventListener("keydown", e => { if (e.key === "Enter") doVerify(); });
+$("#verify-text").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) doVerify();
+});
 $$("[data-verify]").forEach(b => b.addEventListener("click", () => {
   $("#verify-text").value = b.dataset.verify;
   doVerify();
@@ -497,66 +1198,162 @@ $$("[data-verify]").forEach(b => b.addEventListener("click", () => {
 
 async function loadModels() {
   $("#models-list").innerHTML = skeleton(3);
+  const q = ($("#models-q") && $("#models-q").value.trim()) || "";
   try {
-    const r = await fetch("/api/models");
+    const url = q ? `/api/models?q=${encodeURIComponent(q)}` : "/api/models";
+    const r = await fetch(url);
     const d = await r.json();
     if (!d.ok) {
       $("#models-list").innerHTML = emptyState("⚠️", "模型列表取不到", d.message || "数据源暂时不可达。");
       return;
     }
     const items = d.items || [];
-    $("#models-list").innerHTML = items.length ? items.map(it => `
-      <div class="card">
-        <h4><a href="${escapeHtml(it.url)}" target="_blank" rel="noopener">${escapeHtml(it.id)}</a></h4>
-        <div class="meta">
-          <span class="stars">♥ ${it.likes}</span>
-          <span>↓ ${it.downloads}</span>
-          <span>${escapeHtml(it.size || "")}</span>
-          <span>${escapeHtml(it.pipeline || "")}</span>
-          <span>更新 ${escapeHtml(it.modified || "")}</span>
-        </div>
-      </div>`).join("") : emptyState("🔬", "近 7 天没有新模型", "换个时间窗口再看看, 或者先加载演示数据。");
-  } catch (e) {
-    $("#models-list").innerHTML = emptyState("📡", "网络不可达", "无法连接 HuggingFace, 可开启演示模式离线展示。");
+    LAST_MODELS_ITEMS = items;
+    $("#models-list").innerHTML = items.length ? items.map((it, idx) => {
+      const href = safeUrl(it.url) || "#";
+      return `
+        <article class="card">
+          <div class="card-top">
+            <h4><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(it.id)}</a></h4>
+            <div class="card-actions">
+              <button type="button" class="mini model-verify-btn" data-idx="${idx}">🔬 核验</button>
+              <button type="button" class="mini model-ask-btn" data-idx="${idx}">💬 问 AI</button>
+            </div>
+          </div>
+          <div class="meta">
+            <span class="stars">♥ ${formatCount(it.likes)}</span>
+            <span>↓ ${formatCount(it.downloads)}</span>
+            ${it.size ? `<span>${escapeHtml(it.size)}</span>` : ""}
+            ${it.pipeline ? `<span class="topic-pill">${escapeHtml(it.pipeline)}</span>` : ""}
+            <span>更新 ${escapeHtml(it.modified || "-")}</span>
+          </div>
+        </article>`;
+    }).join("") : emptyState("🔬", "没有匹配的模型", "换个关键词或清空筛选，或者先加载演示数据。");
+
+    $$(".model-verify-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const it = LAST_MODELS_ITEMS[Number(btn.dataset.idx)];
+        if (!it) return;
+        jumpToVerify(`核验模型 ${it.id}（参数规模 ${it.size || "未知"}）的发布状态与部署门槛`);
+      });
+    });
+    $$(".model-ask-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const it = LAST_MODELS_ITEMS[Number(btn.dataset.idx)];
+        if (!it) return;
+        jumpToAskAI(`请介绍 HuggingFace 模型 ${it.id} 的架构特点、显存门槛和典型适用场景。`);
+      });
+    });
+  } catch (_) {
+    $("#models-list").innerHTML = emptyState("📡", "网络不可达", "无法连接 HuggingFace，可开启演示模式离线展示。");
   }
 }
+
+let _modelsTimer = null;
 $("#models-refresh").addEventListener("click", loadModels);
+$("#models-q").addEventListener("input", () => {
+  clearTimeout(_modelsTimer);
+  _modelsTimer = setTimeout(loadModels, 260);
+});
 
 async function loadVerifyHistory() {
+  const q = ($("#verify-hist-q") && $("#verify-hist-q").value.trim()) || "";
   try {
-    const r = await fetch("/api/history?kind=verify&limit=8");
+    const url = `/api/history?kind=verify&limit=12${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+    const r = await fetch(url);
     const d = await r.json();
     if (!d.ok || !d.items.length) {
-      $("#verify-history").innerHTML = emptyState("🗂", "还没有核验记录",
-        "贴一条传闻到上面的输入框, 30 秒内就能拿到带证据链的核验报告。");
+      VERIFY_HIST_CACHE = [];
+      $("#verify-history").innerHTML = emptyState(
+        "🗂",
+        q ? "没有匹配的历史核验记录" : "还没有核验记录",
+        q ? "试试换个关键词。" : "贴一条传闻到上面的输入框，30 秒内就能拿到带证据链的核验报告。"
+      );
       return;
     }
-    $("#verify-history").innerHTML = d.items.map((it, i) => `
-      <div class="card hist" data-i="${i}">
-        <h4>${escapeHtml((it.query || "").slice(0, 60))}</h4>
-        <div class="meta"><span>${escapeHtml(it.time || "")}</span>
-          ${it.tag === "demo" ? '<span class="vr-demo-flag">演示数据</span>' : ""}</div>
-        <div class="hist-report" style="display:none">${escapeHtml(it.result).slice(0, 800)}</div>
-      </div>`).join("");
-    $$(".hist").forEach(el => el.addEventListener("click", () => {
-      const rp = el.querySelector(".hist-report");
-      rp.style.display = rp.style.display === "none" ? "block" : "none";
-    }));
-  } catch (e) { /* 历史读不到不影响主流程 */ }
+    VERIFY_HIST_CACHE = d.items.map(it => {
+      let parsed = null;
+      try { parsed = JSON.parse(it.result); } catch (_) { parsed = null; }
+      return { ...it, parsed };
+    });
+
+    $("#verify-history").innerHTML = VERIFY_HIST_CACHE.map((it, i) => {
+      const p = it.parsed;
+      const rating = (p && p.rating) || { level: "insufficient", badge: "🔍 记录", confidence: 0 };
+      const headline = (p && p.headline) || String(it.result || "").slice(0, 120);
+      return `
+        <article class="card hist" data-i="${i}">
+          <div class="hist-head">
+            <h4>${escapeHtml((it.query || "").slice(0, 72))}</h4>
+            <div class="card-actions">
+              <span class="hist-badge vr-badge ${escapeHtml(rating.level)}">${escapeHtml(rating.badge)}</span>
+              ${it.id ? `<button type="button" class="mini danger-ghost hist-del-btn" data-id="${it.id}" title="删除此条记录">删除</button>` : ""}
+            </div>
+          </div>
+          <div class="hist-headline">${escapeHtml(headline)}</div>
+          <div class="meta">
+            <span>${escapeHtml(it.time || "")}</span>
+            ${rating.confidence ? `<span>置信度 ${rating.confidence}%</span>` : ""}
+            ${it.tag === "demo" ? '<span class="vr-demo-flag">演示数据</span>' : ""}
+            <span>点击恢复完整报告 ↗</span>
+          </div>
+        </article>`;
+    }).join("");
+
+    $$("#verify-history .hist").forEach(el => {
+      el.addEventListener("click", e => {
+        if (e.target.closest(".hist-del-btn")) return;
+        const item = VERIFY_HIST_CACHE[Number(el.dataset.i)];
+        if (!item) return;
+        $("#verify-text").value = item.query || "";
+        if (item.parsed && typeof item.parsed === "object") {
+          renderReport({ ok: true, text: item.query, ...item.parsed });
+          $("#verify-result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+          toast("已恢复历史核验报告", "info", 1800);
+        }
+      });
+    });
+
+    $$("#verify-history .hist-del-btn").forEach(btn => {
+      btn.addEventListener("click", async e => {
+        e.stopPropagation();
+        const id = btn.dataset.id;
+        try {
+          const r2 = await fetch(`/api/history/${encodeURIComponent(id)}`, { method: "DELETE" });
+          const d2 = await r2.json();
+          if (d2.ok) {
+            toast("已删除历史记录", "success", 2000);
+            loadVerifyHistory();
+          }
+        } catch (err) {
+          toast("删除失败: " + err.message, "error");
+        }
+      });
+    });
+  } catch (_) { /* 历史读不到不影响主流程 */ }
 }
 
+let _histTimer = null;
+$("#verify-hist-q").addEventListener("input", () => {
+  clearTimeout(_histTimer);
+  _histTimer = setTimeout(loadVerifyHistory, 240);
+});
+
 /* =====================================================================
- * 设置: 供应商 / 代理 / 演示
+ * 设置: 供应商 / 代理 / GitHub Token / 诊断 / 演示
  * =================================================================== */
 const PRESETS = {
-  deepseek:   { base: "https://api.deepseek.com",                                    model: "deepseek-v4-flash" },
-  qwen:       { base: "https://dashscope.aliyuncs.com/compatible-mode/v1",           model: "qwen-plus" },
-  openai:     { base: "https://api.openai.com/v1",                                   model: "gpt-4o-mini" },
-  kimi:       { base: "https://api.moonshot.cn/v1",                                  model: "moonshot-v1-8k" },
-  glm:        { base: "https://open.bigmodel.cn/api/paas/v4",                        model: "glm-4-flash" },
-  ollama:     { base: "http://127.0.0.1:11434/v1",                                   model: "qwen2.5:7b" },
-  openrouter: { base: "https://openrouter.ai/api/v1",                                model: "openai/gpt-4o-mini" },
+  deepseek:   { base: "https://api.deepseek.com",                                   model: "deepseek-chat" },
+  qwen:       { base: "https://dashscope.aliyuncs.com/compatible-mode/v1",          model: "qwen-plus" },
+  openai:     { base: "https://api.openai.com/v1",                                  model: "gpt-4o-mini" },
+  kimi:       { base: "https://api.moonshot.cn/v1",                                 model: "moonshot-v1-8k" },
+  glm:        { base: "https://open.bigmodel.cn/api/paas/v4",                       model: "glm-4-flash" },
+  ollama:     { base: "http://127.0.0.1:11434/v1",                                  model: "qwen2.5:7b" },
+  openrouter: { base: "https://openrouter.ai/api/v1",                               model: "openai/gpt-4o-mini" },
 };
+
+let PROVIDERS_CACHE = [];
+
 $("#preset-apply").addEventListener("click", () => {
   const key = $("#preset-select").value;
   const p = PRESETS[key];
@@ -565,7 +1362,8 @@ $("#preset-apply").addEventListener("click", () => {
   $("#p-base").value = p.base;
   $("#p-model").value = p.model;
   $("#p-key").value = "";
-  toast(`已填入 ${key} 预设, 补上 API Key 后保存即可`, "info", 2600);
+  $("#p-key").placeholder = key === "ollama" ? "本地 Ollama 无需 Key" : "sk-...";
+  toast(`已填入 ${key} 预设，补上 API Key 后保存即可`, "info", 2400);
 });
 
 async function loadProviders() {
@@ -573,37 +1371,96 @@ async function loadProviders() {
     const r = await fetch("/api/providers");
     const d = await r.json();
     if (!d.ok) return;
-    $("#provider-list").innerHTML = (d.providers || []).map(pv => `
+    PROVIDERS_CACHE = d.providers || [];
+    $("#provider-list").innerHTML = PROVIDERS_CACHE.map((pv, idx) => `
       <div class="card provider-item">
         <div>
-          <div class="pname">${escapeHtml(pv.name)}${pv.name === d.active ? '<span class="active-badge">当前</span>' : ""}</div>
-          <div class="pmeta">${escapeHtml(pv.base_url)} · ${escapeHtml(pv.model)} · ${pv.has_key ? "已配 Key" : "无 Key"}</div>
+          <div class="pname">
+            ${escapeHtml(pv.label || pv.name)}
+            <span class="pipe-rel">${escapeHtml(pv.name)}</span>
+            ${pv.name === d.active ? '<span class="active-badge">当前</span>' : ""}
+          </div>
+          <div class="pmeta">
+            ${escapeHtml(pv.base_url)} · ${escapeHtml(pv.model)} ·
+            ${pv.has_key ? `已配 Key (${escapeHtml(pv.key_masked || "****")})` : "无 Key"}
+          </div>
         </div>
-        ${pv.name !== d.active ? `<button class="mini" data-act="${escapeHtml(pv.name)}">设为当前</button>` : ""}
-      </div>`).join("") || emptyState("🤖", "还没配置任何供应商",
-        "在上面的表单里选一个预设, 填入 API Key 就能用了。完全离线也可以选 Ollama 本地模型。");
-    $$("[data-act]").forEach(b => b.addEventListener("click", async () => {
-      await fetch("/api/providers", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ set_active: b.dataset.act }) });
-      toast(`已切换到 ${b.dataset.act}`, "success", 2200);
-      loadProviders(); loadProviderBadge(); refreshStatus();
+        <div class="provider-actions">
+          <button type="button" class="mini" data-edit-idx="${idx}">编辑</button>
+          ${pv.name !== d.active ? `<button type="button" class="mini primary" data-act="${escapeHtml(pv.name)}">设为当前</button>` : ""}
+          <button type="button" class="mini danger-ghost" data-del="${escapeHtml(pv.name)}">删除</button>
+        </div>
+      </div>`).join("") || emptyState(
+      "🤖",
+      "还没配置任何供应商",
+      "在上面的表单里选一个预设，填入 API Key 就能用了。完全离线也可以选 Ollama 本地模型。"
+    );
+
+    $$("[data-edit-idx]").forEach(b => b.addEventListener("click", () => {
+      const pv = PROVIDERS_CACHE[Number(b.dataset.editIdx)];
+      if (!pv) return;
+      $("#p-name").value = pv.name;
+      $("#p-base").value = pv.base_url || "";
+      $("#p-model").value = pv.model || "";
+      $("#p-key").value = "";
+      $("#p-key").placeholder = pv.has_key
+        ? `已保存 (${pv.key_masked || "****"})，留空则沿用原 Key`
+        : "sk-...";
+      $("#p-name").focus();
+      toast(`已载入 ${pv.name}，修改后保存即可（Key 留空不会清空原密钥）`, "info", 2800);
     }));
-  } catch (e) { /* 忽略 */ }
+
+    $$("[data-act]").forEach(b => b.addEventListener("click", async () => {
+      await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ set_active: b.dataset.act }),
+      });
+      toast(`已切换到 ${b.dataset.act}`, "success", 2200);
+      loadProviders();
+      loadProviderBadge();
+      refreshStatus();
+    }));
+
+    $$("[data-del]").forEach(b => b.addEventListener("click", async () => {
+      const name = b.dataset.del;
+      const r2 = await fetch(`/api/providers/${encodeURIComponent(name)}`, { method: "DELETE" });
+      const d2 = await r2.json();
+      if (d2.ok) {
+        toast(`已删除供应商 ${name}`, "success", 2200);
+        loadProviders();
+        loadProviderBadge();
+        refreshStatus();
+      } else {
+        toast(d2.message || "删除失败", "error");
+      }
+    }));
+  } catch (_) { /* 忽略 */ }
 }
 
 $("#p-test").addEventListener("click", async () => {
   const hint = $("#p-hint");
-  hint.className = "key-hint"; hint.textContent = "测试中…";
+  hint.className = "key-hint";
+  hint.textContent = "测试中…";
   try {
-    const r = await fetch("/api/providers/test", { method: "POST",
+    const r = await fetch("/api/providers/test", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ base_url: $("#p-base").value, api_key: $("#p-key").value,
-                             model: $("#p-model").value }) });
+      body: JSON.stringify({
+        name: $("#p-name").value.trim(),
+        base_url: $("#p-base").value.trim(),
+        api_key: $("#p-key").value.trim(),
+        model: $("#p-model").value.trim(),
+      }),
+    });
     const d = await r.json();
     hint.className = "key-hint" + (d.ok ? "" : " err");
-    hint.textContent = d.ok ? "✓ 连接成功" : "✗ " + (d.error || "失败");
-    toast(d.ok ? "连接成功 ✓" : "连接失败: " + (d.error || ""), d.ok ? "success" : "error");
-  } catch (e) { hint.className = "key-hint err"; hint.textContent = "✗ 网络错误"; }
+    hint.textContent = d.ok ? "✓ 连接成功" : "✗ " + (d.error || d.message || "失败");
+    toast(d.ok ? "连接成功 ✓" : "连接失败: " + (d.error || d.message || ""), d.ok ? "success" : "error");
+  } catch (_) {
+    hint.className = "key-hint err";
+    hint.textContent = "✗ 网络错误";
+  }
 });
 
 $("#p-save").addEventListener("click", async () => {
@@ -611,36 +1468,80 @@ $("#p-save").addEventListener("click", async () => {
   const name = $("#p-name").value.trim();
   if (!name) { hint.className = "key-hint err"; hint.textContent = "✗ 请填写供应商名称"; return; }
   try {
-    const r = await fetch("/api/providers", { method: "POST",
+    const r = await fetch("/api/providers", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, base_url: $("#p-base").value.trim(),
-                             api_key: $("#p-key").value.trim(), model: $("#p-model").value.trim(),
-                             make_active: true }) });
+      body: JSON.stringify({
+        name,
+        base_url: $("#p-base").value.trim(),
+        api_key: $("#p-key").value.trim(),
+        model: $("#p-model").value.trim(),
+        make_active: true,
+      }),
+    });
     const d = await r.json();
     hint.className = "key-hint" + (d.ok ? "" : " err");
-    hint.textContent = d.ok ? "已保存并设为当前 ✓" : "✗ " + (d.error || "失败");
-    toast(d.ok ? "已保存并设为当前 ✓" : "保存失败: " + (d.error || ""), d.ok ? "success" : "error");
-    if (d.ok) { $("#p-key").value = ""; loadProviders(); loadProviderBadge(); refreshStatus(); }
-  } catch (e) { hint.className = "key-hint err"; hint.textContent = "✗ 网络错误"; }
+    hint.textContent = d.ok ? "已保存并设为当前 ✓" : "✗ " + (d.message || d.error || "失败");
+    toast(d.ok ? "已保存并设为当前 ✓" : "保存失败: " + (d.message || d.error || ""), d.ok ? "success" : "error");
+    if (d.ok) {
+      $("#p-key").value = "";
+      loadProviders();
+      loadProviderBadge();
+      refreshStatus();
+    }
+  } catch (_) {
+    hint.className = "key-hint err";
+    hint.textContent = "✗ 网络错误";
+  }
 });
 
 $("#proxy-save").addEventListener("click", async () => {
   const hint = $("#proxy-hint");
+  const payload = { proxy: $("#proxy-input").value.trim() };
+  const ghTok = $("#gh-token-input").value.trim();
+  if (ghTok) payload.github_token = ghTok;
   try {
-    const r = await fetch("/api/config", { method: "POST",
+    const r = await fetch("/api/config", {
+      method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ proxy: $("#proxy-input").value.trim() }) });
+      body: JSON.stringify(payload),
+    });
     const d = await r.json();
     hint.className = "key-hint" + (d.ok ? "" : " err");
-    hint.textContent = d.ok ? "代理设置已保存 ✓ 下次请求立即生效" : "✗ 保存失败";
-    toast(d.ok ? "代理设置已保存 ✓" : "代理设置保存失败", d.ok ? "success" : "error");
-    if (d.ok) refreshStatus();
-  } catch (e) { hint.className = "key-hint err"; hint.textContent = "✗ 网络错误"; }
+    hint.textContent = d.ok ? "网络设置已保存 ✓ 下次请求立即生效" : "✗ 保存失败";
+    toast(d.ok ? "网络设置已保存 ✓" : "网络设置保存失败", d.ok ? "success" : "error");
+    if (d.ok) {
+      if (ghTok) {
+        $("#gh-token-input").value = "";
+        $("#gh-token-input").placeholder = "已配置 GitHub Token（留空保持现状）";
+      }
+      refreshStatus();
+    }
+  } catch (_) {
+    hint.className = "key-hint err";
+    hint.textContent = "✗ 网络错误";
+  }
+});
+
+$("#diag-copy-btn").addEventListener("click", async () => {
+  const hint = $("#diag-hint");
+  try {
+    const r = await fetch("/api/diagnostics");
+    const d = await r.json();
+    const ok = await copyText(JSON.stringify(d, null, 2));
+    hint.className = "key-hint";
+    hint.textContent = ok ? "已复制脱敏诊断报告 ✓" : "复制失败";
+    toast(ok ? "已复制脱敏诊断报告（不含密钥）📋" : "复制失败", ok ? "success" : "warn");
+  } catch (e) {
+    hint.className = "key-hint err";
+    hint.textContent = "获取诊断信息失败";
+    toast("获取诊断信息失败: " + e.message, "error");
+  }
 });
 
 $("#demo-load-btn").addEventListener("click", () => demoLoad());
 $("#demo-clear-btn").addEventListener("click", () => demoClear());
-$("#demo-toggle").addEventListener("click", () => DEMO_ACTIVE ? demoClear() : demoLoad());
+$("#demo-toggle").addEventListener("click", () => (DEMO_ACTIVE ? demoClear() : demoLoad()));
 $("#demo-exit").addEventListener("click", () => demoClear());
 
 /* =====================================================================
@@ -705,11 +1606,11 @@ function renderExcludedPhotosCard(excludedPhotos, titleText = "📋 本次排除
         <table class="pipe-excl-table">
           <thead>
             <tr>
-              <th>#</th>
-              <th>文件名 / 相对路径</th>
-              <th>人物组</th>
-              <th>实际尺寸 (有效宽高)</th>
-              <th>排除 / 超限原因</th>
+              <th scope="col">#</th>
+              <th scope="col">文件名 / 相对路径</th>
+              <th scope="col">人物组</th>
+              <th scope="col">实际尺寸 (有效宽高)</th>
+              <th scope="col">排除 / 超限原因</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -750,7 +1651,6 @@ function renderPipeScanList() {
     <span class="pipe-badge">人物组 ${PIPE_GROUPS.length} 个</span>
   `;
 
-  // 按人物组展示照片卡片
   const byGroup = new Map();
   PIPE_GROUPS.forEach(g => byGroup.set(g, []));
   PIPE_PHOTOS.forEach((p, idx) => {
@@ -831,10 +1731,10 @@ function renderPipeScanList() {
               <input type="checkbox" class="pipe-include-check" data-idx="${entry.globalIndex}"${isIncluded ? " checked" : ""}${!p.valid ? " disabled" : ""}>
               <span>参与本次合版</span>
             </label>
-            <label class="pipe-mini-label">人物组</label>
-            <select class="pipe-group-select" data-idx="${entry.globalIndex}">${groupOptions}</select>
-            <button class="mini pipe-move-up" data-idx="${entry.globalIndex}" title="在当前人物组内上移">↑</button>
-            <button class="mini pipe-move-down" data-idx="${entry.globalIndex}" title="在当前人物组内下移">↓</button>
+            <span class="pipe-mini-label">人物组</span>
+            <select class="pipe-group-select" aria-label="选择人物组" data-idx="${entry.globalIndex}">${groupOptions}</select>
+            <button type="button" class="mini pipe-move-up" data-idx="${entry.globalIndex}" title="在当前人物组内上移">↑</button>
+            <button type="button" class="mini pipe-move-down" data-idx="${entry.globalIndex}" title="在当前人物组内下移">↓</button>
           </div>
         </div>
       `;
@@ -851,7 +1751,6 @@ function renderPipeScanList() {
   }
   listBox.innerHTML = html;
 
-  // 绑定「参与本次合版」复选框
   listBox.querySelectorAll(".pipe-include-check").forEach(chk => {
     chk.addEventListener("change", () => {
       const i = Number(chk.dataset.idx);
@@ -863,7 +1762,6 @@ function renderPipeScanList() {
     });
   });
 
-  // 绑定分组切换与组内顺序微调
   listBox.querySelectorAll(".pipe-group-select").forEach(sel => {
     sel.addEventListener("change", () => {
       const i = Number(sel.dataset.idx);
@@ -1055,7 +1953,7 @@ function renderPipeMergeResult(res) {
             </div>
           </div>
           <div>
-            <button class="mini primary pipe-view-manifest" data-path="${escapeHtml(r.manifest_path)}">📄 查看 Manifest</button>
+            <button type="button" class="mini primary pipe-view-manifest" data-path="${escapeHtml(r.manifest_path)}">📄 查看 Manifest</button>
           </div>
         </div>
         <div class="pipe-face-banner ${guide.requires_manual_face_selection ? "warn" : "info"}">
@@ -1095,7 +1993,7 @@ async function openManifestModal(manifestPath) {
     }
     $("#pipe-modal-title").textContent = "Manifest 详情 · " + (d.manifest.output_filename || d.path);
     $("#pipe-modal-body").textContent = JSON.stringify(d.manifest, null, 2);
-    $("#pipe-manifest-modal").hidden = false;
+    openDialog(MANIFEST_MODAL);
   } catch (e) {
     toast("读取 Manifest 失败: " + e.message, "error");
   }
@@ -1115,7 +2013,7 @@ async function pickFolderInto(inputSelector, promptText) {
     } else if (!d.cancelled && d.message) {
       toast(d.message, "warn");
     }
-  } catch (e) {
+  } catch (_) {
     toast("无法唤起文件夹选择器，请直接在输入框粘贴路径", "warn");
   }
 }
@@ -1181,7 +2079,6 @@ async function doPipePlan() {
   btn.disabled = true;
   btn.textContent = "计算排版中…";
 
-  // 取消上一个进行中的排版请求，并递增请求序号，防止复选框频繁切换产生的网络竞态导致过期结果覆盖最新状态
   if (PIPE_PLAN_ABORT) {
     try { PIPE_PLAN_ABORT.abort(); } catch (_) {}
   }
@@ -1201,10 +2098,7 @@ async function doPipePlan() {
     });
     const d = await r.json();
 
-    // 过期响应直接丢弃，不覆盖最新界面状态
-    if (currentReqId !== PIPE_PLAN_REQ_ID) {
-      return;
-    }
+    if (currentReqId !== PIPE_PLAN_REQ_ID) return;
 
     if (d.code && !d.sheets && !d.errors) {
       toast(d.message || "排版计算失败", "error");
@@ -1221,10 +2115,7 @@ async function doPipePlan() {
       toast("存在未通过预检的文件或没有任何可参与合版的照片，请查看提示框", "warn", 3800);
     }
   } catch (e) {
-    if (e.name === "AbortError") {
-      // 被后续新请求打断，静默退出
-      return;
-    }
+    if (e.name === "AbortError") return;
     if (currentReqId === PIPE_PLAN_REQ_ID) {
       toast("生成预览失败: " + e.message, "error");
     }
@@ -1367,27 +2258,26 @@ $("#pipe-export-btn").addEventListener("click", async () => {
   }
   $("#pipe-modal-title").textContent = "合版结果与 PixelCake 手动圈脸清单" + (d.saved_path ? `（已保存至 ${d.saved_path}）` : "");
   $("#pipe-modal-body").textContent = d.content;
-  $("#pipe-manifest-modal").hidden = false;
+  openDialog(MANIFEST_MODAL);
   await copyText(d.content);
   toast("结果清单已导出到输出目录并复制到剪贴板 📋", "success", 3600);
 });
 
-$("#pipe-modal-close").addEventListener("click", () => { $("#pipe-manifest-modal").hidden = true; });
+$("#pipe-modal-close").addEventListener("click", () => closeDialog(MANIFEST_MODAL));
 $("#pipe-modal-copy").addEventListener("click", async () => {
   const ok = await copyText($("#pipe-modal-body").textContent || "");
   toast(ok ? "已复制到剪贴板 ✓" : "复制失败", ok ? "success" : "warn");
 });
 
 /* =====================================================================
- * 启动
+ * 启动初始化
  * =================================================================== */
+syncThemeControls();
 setInterval(refreshStatus, 15000);
 refreshStatus();
 loadConfig();
 loadProviderBadge();
 loadProviders();
 loadChatHistory();
-loadNewModels();   // 首屏就是资讯雷达, 直接开扫, 别让甲方对着空白页等
+loadNewModels();
 renderPipeScanList();
-
-

@@ -1,21 +1,35 @@
-"""LioDesktop 壳入口: Launcher + pywebview 窗口
-启动编排: 预选端口 → 起内核(waitress) → /health 轮询 → 开窗口
-生命周期: 关窗=隐藏;托盘退出=停内核
+"""LioDesktop 壳入口: Launcher + pywebview 原生窗口 / 跨平台 Web 模式
+
+启动编排: 预选端口 → 起内核(waitress) → /health 轮询 → 开窗口(或 --web 本地浏览器模式)
+生命周期: macOS 原生模式关窗=隐藏, 托盘退出=停内核; 无 pywebview 时自动降级为 Web 模式。
 """
+import argparse
 import os
 import socket
 import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.config import ConfigManager
+from core import demo as demo_data
 from core.logger import get_logger
+from core.server import APP_VERSION, config
 from core.server import run as run_server
 
 log = get_logger("launcher")
-config = ConfigManager()
+
+
+def parse_args(argv=None):
+    """解析命令行参数, 支持跨平台纯 Web 模式与一键演示模式。"""
+    p = argparse.ArgumentParser(prog="liodesktop", description="LioDesktop — AI 资讯雷达与返图工作台")
+    p.add_argument("--web", action="store_true", help="仅启动本地 Web 服务(不加载 pywebview, 跨平台可用)")
+    p.add_argument("--open", action="store_true", help="配合 --web 自动打开系统浏览器")
+    p.add_argument("--port", type=int, default=0, help="指定本地监听端口(0 = 读取配置或自动分配)")
+    p.add_argument("--demo", action="store_true", help="启动时自动加载离线演示数据(无 Key 可体验)")
+    p.add_argument("--version", action="store_true", help="打印版本号并退出")
+    return p.parse_args(argv)
 
 
 def pick_port():
@@ -100,28 +114,60 @@ def wait_health(port, timeout=20):
     return False
 
 
-def main():
-    port = resolve_port(config.get("port", 0))
+def main(argv=None):
+    args = parse_args(argv)
+    if args.version:
+        print(f"LioDesktop v{APP_VERSION}")
+        return 0
+
+    if args.demo:
+        demo_data.load_demo_data()
+        config.set("demo_mode", True)
+        log.info("CLI --demo 已预加载离线演示数据")
+
+    port = resolve_port(args.port or config.get("port", 0))
+    url = f"http://127.0.0.1:{port}"
     log.info(f"启动编排: 端口 {port}")
+
+    webview = None
+    if not args.web:
+        try:
+            import webview as _wv
+            webview = _wv
+        except ImportError:
+            log.info("未安装 pywebview, 自动降级为本地 Web 服务模式")
+
+    if webview is None:
+        print(f"📡 LioDesktop v{APP_VERSION} 运行在 {url}")
+        if args.demo:
+            print("🎭 演示模式已开启(零网络 / 零 API Key 可用)")
+        print("按 Ctrl+C 停止服务")
+        if args.open:
+            threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        try:
+            run_server(port)
+        except KeyboardInterrupt:
+            print("\n已停止 LioDesktop。")
+        return 0
+
     t = threading.Thread(target=run_server, args=(port,), daemon=True)
     t.start()
     if not wait_health(port):
         log.error("内核 health 检查失败")
         sys.exit(1)
     log.info("内核就绪,打开窗口")
-    import webview
 
     # 窗口状态记忆(位置/大小恢复)
     ws = config.get("window", {}) or {}
     sw, sh = screen_size()
     wx, wy = valid_position(ws.get("x"), ws.get("y"),
-                            ws.get("width", 1080), ws.get("height", 720), sw, sh)
+                            ws.get("width", 1120), ws.get("height", 760), sw, sh)
     if wx is None and ws.get("x") is not None:
         log.warning(f"恢复的窗口位置不可用(x={ws.get('x')}, y={ws.get('y')}, "
                     f"屏幕 {sw}x{sh}) → 退回居中显示")
-    w = webview.create_window("LioDesktop · AI 资讯雷达",
-                              f"http://127.0.0.1:{port}",
-                              width=ws.get("width", 1080), height=ws.get("height", 720),
+    w = webview.create_window(f"LioDesktop v{APP_VERSION} · AI 资讯雷达",
+                              url,
+                              width=ws.get("width", 1120), height=ws.get("height", 760),
                               x=wx, y=wy,
                               min_size=(860, 600))
 
@@ -138,15 +184,19 @@ def main():
 
     def setup_tray():
         # NSStatusItem 必须在主线程创建(AppHelper.callAfter 调度)
-        from PyObjCTools import AppHelper
+        try:
+            from PyObjCTools import AppHelper
 
-        from core.tray import TrayHandler
-        handler = TrayHandler.alloc().init()
-        AppHelper.callAfter(handler.setup,
-                            lambda: w.show(), lambda: os._exit(0))
+            from core.tray import TrayHandler
+            handler = TrayHandler.alloc().init()
+            AppHelper.callAfter(handler.setup,
+                                lambda: w.show(), lambda: os._exit(0))
+        except Exception as exc:
+            log.warning(f"系统托盘初始化跳过: {exc}")
 
     webview.start(func=setup_tray)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

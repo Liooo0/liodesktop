@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.3.0] — 2026-12-27
+
+全面工程打磨与体验升级：修复流式网络一致性、PyObjC 托盘回调、多轮问答与前端渲染缺陷，补齐浅/深双主题、跨平台 CLI 模式与端到端自动化验证。
+
+### Added
+
+- **跨平台 CLI 模式（`app.py`）**：新增 `--web`、`--open`、`--port`、`--demo`、`--version` 参数；缺少 `pywebview` 时自动降级为本地 Web 服务，Linux / macOS / Windows 均可一键运行离线演示。
+- **浅色 / 深色双主题系统**：基于 `<meta name="color-scheme" content="light dark">` + CSS `light-dark()`（带 `prefers-color-scheme` 兜底），提供设置页三态选择（跟随系统 / 浅色 / 深色）与顶栏快捷切换，并持久化同步至 `/api/config`。
+- **多轮流式问答增强**：`/api/chat` 与 `/api/chat/stream` 支持多轮 `history` 上下文；前端新增连续对话开关、**AbortController 停止生成**、新对话/清空历史、代码块与回复一键复制、自适应多行输入与 IME 中文选词防误触。
+- **全页情报联动与历史管理**：资讯雷达与 HuggingFace 模型卡片新增一键「核验」与「问 AI」；雷达新增时间窗口（7/14/30 天）与排序切换；核验历史改为可视化评级卡片，支持搜索、单条删除（`DELETE /api/history/<id>`）、按类清空（`POST /api/history/clear`）与**点击恢复完整结构化报告**。
+- **供应商管理增强与脱敏诊断**：新增 `DELETE /api/providers/<name>`、`GET /api/providers/presets`、可选 `GITHUB_TOKEN` 配置以及脱敏运行诊断接口 `GET /api/diagnostics`（绝不含任何密钥）。
+- **原生模态对话框与快捷键**：Manifest 详情与新增快捷键速查弹窗升级为原生 `<dialog closedby="any">`（含 Safari/WebKit Light-Dismiss 兜底），支持 `⌘/Ctrl+1..5`、`⌘/Ctrl+K`、`?` 与 `Esc`。
+- **测试与验证文档**：新增 `tests/test_v03_upgrades.py`（20 项测试，全量增至 **166 项**），CI 扩展为 Python 3.11 / 3.12 矩阵，新增 `VERIFICATION.md` 与 5 张真实 Playwright 截图。
+
+### Fixed
+
+- **SSE 流式问答绕过 `SmartHttp`（网络一致性修复）**：`LLMProvider.ask_stream()` 改走 `self.http.open()`，与 `ask()` 共享代理探测与直连回退，且默认 DeepSeek 预设更新为真实可用的 `deepseek-chat`。
+- **编辑供应商清空已有 Key / 丢失 Label**：`LLMProvider.upsert()` 在留空 `api_key` 时自动保留已存密钥并继承预设 `label`；`/api/providers/test` 在编辑已有供应商时支持复用已存 Key 测试连接。
+- **macOS 系统托盘点击失效隐患**：移除 `core/tray.py` 中 `showClicked_` 与 `quitClicked_` 上错误的 `@objc.python_method` 装饰器，确保 ObjC `NSMenuItem` action selector 正常触发。
+- **CLI `--demo` 配置双实例不同步**：`app.py` 改为直接复用 `core.server.config` 单例，避免启动时写入的 `demo_mode` 未同步到内存。
+- **离线演示模式 `/status` 探测阻塞**：演示模式下 `/status` 不再向外部 GitHub/HF 发起阻塞探测；在线模式下 `ServiceManager.probe_all()` 改为线程池并发探测，大幅降低首屏等待。
+- **模型名提取漏匹配空格写法**：重构 `ModelRadar.extract_model_names()`，准确识别 `Mistral Large 4`、`DeepSeek R1`、`Qwen 3 32B`、`Claude 4 Sonnet`、`Gemini 2.5 Pro`、`o3-mini`、`Llama 4 Scout` 等现代模型名。
+- **Markdown 渲染 XSS 与表格/列表缺陷**：重构 `mdRender()`，强制 `https/http/mailto` 链接协议白名单、优先调用原生 `setHTML` Sanitizer、支持 GFM 表格与缩进续行有序/无序列表；新增 `ui/favicon.svg` 消除 404 控制台报错；锁定顶栏与侧栏布局防滚动裁切。
+
 ## [0.3.0-photo-pipeline] — 2026-10-15
 
 漫展返图流水线 V1 功能上线与 3 项工程收口：

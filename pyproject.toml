@@ -10,3 +10,7 @@ select = ["E", "F", "I", "SIM", "B", "S"]
 # S110/S112/SIM105: 轮询/静默兜底属设计行为
 # E501: 存量长行(HTML 模板/中文文案),渐进治理
 ignore = ["S101", "S310", "BLE001", "B904", "S110", "S112", "SIM105", "SIM108", "E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

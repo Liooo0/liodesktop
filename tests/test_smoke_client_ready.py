@@ -504,7 +504,7 @@ def test_static_assets_served():
 def test_health_reports_client_preview_version():
     body = client.get("/health").get_json()
     assert body["ok"] is True
-    assert body["version"] == "0.2.0-client-preview"
+    assert body["version"] == "0.3.0"
 
 
 def test_status_includes_network_mode(monkeypatch):
@@ -520,7 +520,7 @@ def test_status_includes_network_mode(monkeypatch):
 
 def test_config_reports_version_proxy_and_demo_flag():
     body = client.get("/api/config").get_json()
-    assert body["version"] == "0.2.0-client-preview"
+    assert body["version"] == "0.3.0"
     assert body["proxy"] == ""
     assert body["demo_mode"] is False
 

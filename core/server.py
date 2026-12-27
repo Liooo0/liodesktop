@@ -18,11 +18,12 @@ from flask import Flask, Response, jsonify, request, send_from_directory, stream
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from adapters.github_radar import GitHubRadar
+from adapters.llm import PRESETS as LLM_PRESETS
 from adapters.llm import LLMProvider
 from adapters.model_radar import ModelRadar
 from core import demo as demo_data
 from core.config import ConfigManager
-from core.db import db_add, db_query
+from core.db import db_add, db_clear_kind, db_count, db_delete_by_id, db_query
 from core.errors import (
     AppError,
     AuthError,
@@ -32,7 +33,7 @@ from core.errors import (
     ValidationError,
     to_error_response,
 )
-from core.logger import get_logger
+from core.logger import get_logger, logs_dir
 from core.photo_pipeline import (
     CANVAS_HEIGHT,
     CANVAS_WIDTH,
@@ -49,12 +50,15 @@ from core.report import to_broadcast, to_markdown
 from core.service_manager import ServiceManager
 
 log = get_logger("server")
-APP_VERSION = "0.2.0-client-preview"
+APP_VERSION = "0.3.0"
 app = Flask(__name__, static_folder=None)
 
 config = ConfigManager()
 sm = ServiceManager()
-github = GitHubRadar(proxy_provider=lambda: config.get("proxy", ""))
+github = GitHubRadar(
+    proxy_provider=lambda: config.get("proxy", ""),
+    token_provider=lambda: config.get("github_token", ""),
+)
 models = ModelRadar(proxy_provider=lambda: config.get("proxy", ""))
 llm = LLMProvider(config, proxy_provider=lambda: config.get("proxy", ""))
 
@@ -125,6 +129,15 @@ def health():
 
 @app.route("/status")
 def status():
+    if demo_active() and request.args.get("live") != "1":
+        # 演示模式零外网请求: 避免无网/防火墙环境下外部健康探测阻塞 10s+
+        return jsonify({
+            "github": "online",
+            "models": "online",
+            "llm": "online" if llm.health() else "offline",
+            "demo": True,
+            "network": github.network_mode(),
+        })
     body = sm.probe_all()
     body["network"] = github.network_mode()
     return jsonify(body)
@@ -132,23 +145,32 @@ def status():
 
 @app.route("/api/radar")
 def radar():
-    q = request.args.get("q", "")
+    q = request.args.get("q", "").strip()
+    sort = request.args.get("sort", "stars").strip().lower()
+    if sort not in ("stars", "updated", "forks"):
+        sort = "stars"
     try:
         days = int(request.args.get("days", "7"))
     except ValueError:
         return to_error_response(ValidationError("days 必须是数字"))
+    days = max(1, min(days, 90))
     try:
         if demo_active():
-            items = demo_data.DEMO_RADAR
+            items = list(demo_data.DEMO_RADAR)
             if q:
                 low = q.lower()
                 items = [it for it in items
-                         if low in it["name"].lower() or low in (it["desc"] or "").lower()]
+                         if low in it["name"].lower() or low in (it["desc"] or "").lower()
+                         or low in (it.get("lang") or "").lower()]
+            if sort == "updated":
+                items.sort(key=lambda it: it.get("pushed", ""), reverse=True)
+            else:
+                items.sort(key=lambda it: it.get("stars", 0), reverse=True)
             return jsonify({"ok": True, "items": items, "demo": True})
         if q:
-            items = github.search_repos(q)
+            items = github.search_repos(q, sort=sort)
         else:
-            items = github.new_models(days)
+            items = github.new_models(days=days, sort=sort)
         return jsonify({"ok": True, "items": items})
     except Exception as e:
         body, status_code = _map_error(e)
@@ -157,7 +179,9 @@ def radar():
 
 @app.route("/api/chat", methods=["POST"])
 def chat():
-    q = (request.json or {}).get("q", "").strip()
+    body_in = request.json or {}
+    q = str(body_in.get("q") or "").strip()
+    history = body_in.get("history")
     if not q:
         return jsonify({"ok": False, "code": "VALIDATION_ERROR", "message": "请输入问题"}), 400
     demo = demo_active()
@@ -167,7 +191,7 @@ def chat():
         db_add("chat", q, fallback, tag=demo_data.DEMO_TAG)
         return jsonify({"ok": True, "answer": fallback, "demo": True})
     try:
-        answer = llm.ask(q)
+        answer = llm.ask(q, history=history)
         db_add("chat", q, answer)
         return jsonify({"ok": True, "answer": answer})
     except Exception as e:
@@ -184,16 +208,26 @@ def _demo_chat_answer(q):
     return demo_data.DEMO_CHAT[0][1]
 
 
+def _chunk_demo_text(text: str, step: int = 36):
+    """把演示回答拆成多段增量块, 既让前端真实呈现流式渲染, 又保持 0 人工延迟。"""
+    if not text:
+        return
+    for i in range(0, len(text), step):
+        yield text[i:i + step]
+
+
 @app.route("/api/chat/stream", methods=["POST"])
 def chat_stream():
-    """流式问答(SSE): 边生成边推给 UI。
+    """流式问答(SSE): 边生成边推给 UI, 支持可选多轮 history 上下文。
 
     事件协议:
       data: {"delta": "..."}   增量文本
       data: [DONE]             结束(完整答案此时落库)
       event: error             出错时(负载同 to_error_response: code/message)
     """
-    q = (request.json or {}).get("q", "").strip()
+    body_in = request.json or {}
+    q = str(body_in.get("q") or "").strip()
+    history = body_in.get("history")
     if not q:
         return jsonify({"ok": False, "code": "VALIDATION_ERROR", "message": "请输入问题"}), 400
 
@@ -202,11 +236,12 @@ def chat_stream():
         try:
             if demo_active():
                 fallback = _demo_chat_answer(q)
-                yield f"data: {json.dumps({'delta': fallback, 'demo': True}, ensure_ascii=False)}\n\n"
+                for piece in _chunk_demo_text(fallback):
+                    yield f"data: {json.dumps({'delta': piece, 'demo': True}, ensure_ascii=False)}\n\n"
                 db_add("chat", q, fallback, tag=demo_data.DEMO_TAG)
                 yield "data: [DONE]\n\n"
                 return
-            for delta in llm.ask_stream(q):
+            for delta in llm.ask_stream(q, history=history):
                 chunks.append(delta)
                 yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
             answer = "".join(chunks).strip()
@@ -222,10 +257,20 @@ def chat_stream():
 
 @app.route("/api/models")
 def api_models():
+    q = request.args.get("q", "").strip()
+    try:
+        days = int(request.args.get("days", "7"))
+        limit = int(request.args.get("limit", "15"))
+    except ValueError:
+        return to_error_response(ValidationError("days/limit 必须是数字"))
     try:
         if demo_active():
-            return jsonify({"ok": True, "items": demo_data.DEMO_MODELS, "demo": True})
-        items = models.recent_models()
+            items = list(demo_data.DEMO_MODELS)
+            if q:
+                low = q.lower()
+                items = [it for it in items if low in it["id"].lower() or low in (it.get("pipeline") or "").lower()]
+            return jsonify({"ok": True, "items": items[:max(1, min(limit, 30))], "demo": True})
+        items = models.recent_models(limit=limit, days=days, search=q)
         return jsonify({"ok": True, "items": items})
     except Exception as e:
         body, status_code = _map_error(e)
@@ -322,29 +367,55 @@ def demo_clear():
 def providers():
     if request.method == "GET":
         return jsonify({"ok": True, "active": config.get("active_provider", ""),
-                        "providers": llm.list_providers()})
+                        "providers": llm.list_providers(),
+                        "presets": LLM_PRESETS})
     body = request.json or {}
     if body.get("set_active"):
         llm.set_active(body["set_active"])
         return jsonify({"ok": True})
-    name = body.get("name", "")
+    name = str(body.get("name") or "").strip()
     if not name:
-        return jsonify({"ok": False, "error": "name required"}), 400
-    llm.upsert(name, body.get("base_url", ""), body.get("api_key", ""), body.get("model", ""))
+        return jsonify({"ok": False, "code": "VALIDATION_ERROR",
+                        "message": "供应商名称不能为空", "error": "name required"}), 400
+    llm.upsert(
+        name,
+        str(body.get("base_url") or ""),
+        str(body.get("api_key") or ""),
+        str(body.get("model") or ""),
+        label=body.get("label"),
+    )
     if body.get("make_active"):
         llm.set_active(name)
     return jsonify({"ok": True})
 
 
+@app.route("/api/providers/presets")
+def providers_presets():
+    return jsonify({"ok": True, "presets": LLM_PRESETS})
+
+
+@app.route("/api/providers/<name>", methods=["DELETE"])
+def provider_delete(name):
+    ok = llm.delete(name)
+    if not ok:
+        return jsonify({"ok": False, "code": "NOT_FOUND", "message": f"供应商 {name} 不存在"}), 404
+    return jsonify({"ok": True, "active": config.get("active_provider", "")})
+
+
 @app.route("/api/providers/test", methods=["POST"])
 def providers_test():
-    """测试连接: 用临时配置发一个最小请求"""
+    """测试连接: 用临时配置发一个最小请求(编辑已有供应商时若未重填 Key, 可回落已存 Key)。"""
     body = request.json or {}
-    base_url = body.get("base_url", "")
-    api_key = body.get("api_key", "")
-    model = body.get("model", "")
+    name = str(body.get("name") or "").strip()
+    base_url = str(body.get("base_url") or "").strip()
+    api_key = str(body.get("api_key") or "").strip()
+    model = str(body.get("model") or "").strip()
+    if not api_key and name:
+        stored = (config.get("providers", {}) or {}).get(name, {}) or {}
+        api_key = str(stored.get("api_key") or "").strip()
     if not (base_url and model):
-        return jsonify({"ok": False, "error": "base_url/model 必填"}), 400
+        return jsonify({"ok": False, "code": "VALIDATION_ERROR",
+                        "message": "Base URL 与模型必填", "error": "base_url/model 必填"}), 400
     payload = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": "ping"}],
@@ -384,14 +455,66 @@ def client_error():
 @app.route("/api/history")
 def history():
     kind = request.args.get("kind", "verify")
+    q = request.args.get("q", "").strip()
     try:
         limit = int(request.args.get("limit", "10"))
     except ValueError:
         return to_error_response(ValidationError("limit 必须是数字"))
     if limit < 1:
         limit = 1  # 负数在 SQLite 中等于无上限,钳制到最小 1
-    rows = db_query(kind, limit=min(limit, 50))
+    rows = db_query(kind, limit=min(limit, 50), q=q)
     return jsonify({"ok": True, "items": rows})
+
+
+@app.route("/api/history/<int:row_id>", methods=["DELETE"])
+def history_delete(row_id):
+    removed = db_delete_by_id(row_id)
+    if not removed:
+        return jsonify({"ok": False, "code": "NOT_FOUND", "message": "记录不存在"}), 404
+    return jsonify({"ok": True, "removed": removed})
+
+
+@app.route("/api/history/clear", methods=["POST"])
+def history_clear():
+    body = request.json or {}
+    kind = str(body.get("kind") or "").strip()
+    if kind not in ("chat", "verify", "photo_sheet"):
+        return to_error_response(ValidationError("kind 必须是 chat / verify / photo_sheet"))
+    removed = db_clear_kind(kind)
+    return jsonify({"ok": True, "kind": kind, "removed": removed})
+
+
+@app.route("/api/diagnostics")
+def diagnostics():
+    """导出脱敏的运行诊断摘要(绝对不含任何 API Key / Token)。"""
+    prov = active_provider_cfg()
+    active_name = config.get("active_provider", "")
+    return jsonify({
+        "ok": True,
+        "app": "liodesktop",
+        "version": APP_VERSION,
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "demo_mode": demo_active(),
+        "theme": config.get("theme", "dark"),
+        "network": github.network_mode(),
+        "github_token_configured": bool(config.get("github_token") or os.environ.get("GITHUB_TOKEN")),
+        "active_provider": {
+            "name": active_name,
+            "model": prov.get("model", ""),
+            "base_url": prov.get("base_url", ""),
+            "has_key": bool(prov.get("api_key")),
+            "ready": llm.health(),
+        },
+        "services": sm.status_map(),
+        "history_counts": {
+            "chat": db_count(kind="chat"),
+            "verify": db_count(kind="verify"),
+            "photo_sheet": db_count(kind="photo_sheet"),
+            "demo_total": db_count(tag=demo_data.DEMO_TAG),
+        },
+        "logs_dir": logs_dir(),
+    })
 
 
 @app.route("/api/config", methods=["GET", "POST"])
@@ -403,11 +526,16 @@ def cfg():
         legacy = (config.get("deepseek", {}) or {}).get("api_key", "")
         key = prov.get("api_key") or legacy
         masked = (key[:4] + "..." + key[-4:]) if len(key) > 8 else ""
-        return jsonify({"deepseek_configured": bool(key), "key_masked": masked,
-                        "theme": config.get("theme"),
-                        "proxy": config.get("proxy", ""),
-                        "demo_mode": demo_active(),
-                        "version": APP_VERSION})
+        gh_tok = str(config.get("github_token") or "").strip()
+        return jsonify({
+            "deepseek_configured": bool(key),
+            "key_masked": masked,
+            "github_token_configured": bool(gh_tok or os.environ.get("GITHUB_TOKEN")),
+            "theme": config.get("theme"),
+            "proxy": config.get("proxy", ""),
+            "demo_mode": demo_active(),
+            "version": APP_VERSION,
+        })
     body = request.json or {}
     new_key = (body.get("api_key") or "").strip()
     if new_key:
@@ -423,12 +551,16 @@ def cfg():
         # 同步历史位置,兼容仍读 deepseek.api_key 的老代码路径
         config.update_deepseek(new_key)
     if "theme" in body:
-        config.set("theme", body["theme"])
+        theme = str(body["theme"] or "").strip().lower()
+        if theme in ("dark", "light", "system"):
+            config.set("theme", theme)
     if "proxy" in body:
         config.set("proxy", (body.get("proxy") or "").strip())
         github.http.invalidate()   # 代理改了, 下次请求重新决策
         models.http.invalidate()
         llm.http.invalidate()
+    if "github_token" in body:
+        config.set("github_token", str(body.get("github_token") or "").strip())
     config.set("first_run", False)
     return jsonify({"ok": True})
 
@@ -652,6 +784,11 @@ def pipeline_open_output():
         import subprocess
         subprocess.Popen(["/usr/bin/open", str(out_p)])  # noqa: S603
     return jsonify({"ok": True, "output_dir": str(out_p)})
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return send_from_directory(UI_DIR, "favicon.svg", mimetype="image/svg+xml")
 
 
 @app.route("/")

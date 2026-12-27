@@ -16,9 +16,10 @@ DEFAULTS = {
     "config_version": CONFIG_VERSION,
     "deepseek": {"api_key": "", "base_url": "https://api.deepseek.com"},
     "port": 0,          # 0 = 动态分配
-    "theme": "dark",
+    "theme": "dark",    # dark | light | system
     "first_run": True,
     "proxy": "",        # 留空 = 自动(环境变量 → 探测 127.0.0.1:7890 → 直连)
+    "github_token": "", # 可选: 提升 GitHub Search API 限额(不填也能用)
 }
 
 _lock = threading.Lock()

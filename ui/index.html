@@ -1,120 +1,224 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LioDesktop — AI 资讯雷达</title>
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  var _s = localStorage.getItem("color-scheme");
+  if (_s === "light" || _s === "dark") {
+    document.querySelector('meta[name="color-scheme"]').content = _s;
+  }
+} catch (e) {}
+</script>
+<title>资讯雷达 · LioDesktop</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<a href="#main-content" class="skip-link visually-hidden">跳至主内容</a>
+
 <div class="app">
   <aside class="sidebar">
-    <div class="logo"><span class="logo-mark">📡</span><span>LioDesktop</span></div>
-    <nav>
-      <button class="nav-btn active" data-page="radar"><span class="nav-ico">🛰</span>资讯雷达</button>
-      <button class="nav-btn" data-page="chat"><span class="nav-ico">💬</span>AI 问答</button>
-      <button class="nav-btn" data-page="models"><span class="nav-ico">🔬</span>模型情报</button>
-      <button class="nav-btn" data-page="pipeline"><span class="nav-ico">📸</span>返图合版</button>
-      <button class="nav-btn" data-page="settings"><span class="nav-ico">⚙️</span>设置</button>
+    <div class="logo">
+      <span class="logo-mark" aria-hidden="true">📡</span>
+      <div class="logo-text">
+        <span class="logo-title">LioDesktop</span>
+        <span class="logo-sub">AI Intel Studio</span>
+      </div>
+    </div>
+
+    <nav aria-label="主导航">
+      <button type="button" class="nav-btn active" data-page="radar" aria-current="page">
+        <span class="nav-ico" aria-hidden="true">🛰</span>
+        <span class="nav-label">资讯雷达</span>
+        <kbd class="nav-kbd">1</kbd>
+      </button>
+      <button type="button" class="nav-btn" data-page="chat">
+        <span class="nav-ico" aria-hidden="true">💬</span>
+        <span class="nav-label">AI 问答</span>
+        <kbd class="nav-kbd">2</kbd>
+      </button>
+      <button type="button" class="nav-btn" data-page="models">
+        <span class="nav-ico" aria-hidden="true">🔬</span>
+        <span class="nav-label">模型情报</span>
+        <kbd class="nav-kbd">3</kbd>
+      </button>
+      <button type="button" class="nav-btn" data-page="pipeline">
+        <span class="nav-ico" aria-hidden="true">📸</span>
+        <span class="nav-label">返图合版</span>
+        <kbd class="nav-kbd">4</kbd>
+      </button>
+      <button type="button" class="nav-btn" data-page="settings">
+        <span class="nav-ico" aria-hidden="true">⚙️</span>
+        <span class="nav-label">设置</span>
+        <kbd class="nav-kbd">5</kbd>
+      </button>
     </nav>
+
     <div class="status-panel">
       <div class="status-title">系统状态</div>
-      <div class="status-row" data-svc="github"><span class="dot" id="dot-github"></span> GitHub 雷达</div>
-      <div class="status-row" data-svc="models"><span class="dot" id="dot-models"></span> 模型情报</div>
-      <div class="status-row" data-svc="llm"><span class="dot" id="dot-llm"></span> AI 服务</div>
-      <div class="status-row" data-svc="core"><span class="dot" id="dot-core"></span> 内核</div>
+      <div class="status-row" data-svc="github" tabindex="0"><span class="dot" id="dot-github"></span><span>GitHub 雷达</span></div>
+      <div class="status-row" data-svc="models" tabindex="0"><span class="dot" id="dot-models"></span><span>模型情报</span></div>
+      <div class="status-row" data-svc="llm" tabindex="0"><span class="dot" id="dot-llm"></span><span>AI 服务</span></div>
+      <div class="status-row" data-svc="core" tabindex="0"><span class="dot" id="dot-core"></span><span>内置内核</span></div>
       <div class="net-mode" id="net-mode">网络: 检测中…</div>
     </div>
   </aside>
 
-  <main class="content">
+  <main id="main-content" class="content">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-name">AI 资讯雷达</span>
-        <span class="brand-ver" id="app-version">v0.2.0-client-preview</span>
+        <h1 class="brand-name" id="page-heading">AI 资讯雷达</h1>
+        <span class="brand-ver" id="app-version">v0.3.0</span>
       </div>
       <div class="topbar-right">
         <span class="provider-badge" id="provider-badge" title="当前活跃供应商">未配置</span>
-        <button id="demo-toggle" class="demo-btn">🎭 加载演示数据</button>
+        <button type="button" id="theme-toggle" class="icon-btn" title="切换浅色 / 深色主题">
+          <span class="theme-ico-light" aria-hidden="true">☀️</span>
+          <span class="theme-ico-dark" aria-hidden="true">🌙</span>
+          <span class="visually-hidden" id="theme-toggle-label">切换外观主题</span>
+        </button>
+        <button type="button" id="shortcuts-btn" class="icon-btn" title="快捷键说明 (?)">
+          <span aria-hidden="true">⌘</span>
+          <span class="visually-hidden">快捷键说明</span>
+        </button>
+        <button type="button" id="demo-toggle" class="demo-btn">🎭 加载演示数据</button>
       </div>
     </header>
 
     <div id="demo-banner" class="demo-banner" hidden>
-      <span>🎭 <b>演示模式已开启</b> — 当前展示的是内置精选情报库, 不消耗任何 API 额度。退出后演示数据会自动清空, 你的真实历史不受影响。</span>
-      <button id="demo-exit" class="mini">退出演示</button>
+      <span>🎭 <b>演示模式已开启</b> — 当前展示内置精选情报库，零网络请求、不消耗 API 额度。退出演示会自动清空演示数据，真实历史分毫不动。</span>
+      <button type="button" id="demo-exit" class="mini">退出演示</button>
     </div>
 
-    <!-- 资讯雷达 -->
-    <section id="page-radar" class="page active">
+    <!-- 1. 资讯雷达 -->
+    <section id="page-radar" class="page active" aria-label="资讯雷达">
       <div class="page-head">
-        <h2>资讯雷达</h2>
+        <div class="page-head-row">
+          <div>
+            <h2>资讯雷达</h2>
+            <p class="page-sub">实时扫描 GitHub AI / Agent / LLM 热门新仓库，一键转入核验或 AI 深度解读。</p>
+          </div>
+          <div class="radar-meta-pill" id="radar-count"></div>
+        </div>
         <div class="radar-bar">
-          <input id="radar-q" placeholder="搜索关键词, 如: qwen created:>2026-08-10">
-          <button id="radar-search" class="primary">搜索</button>
-          <button id="radar-new" class="secondary">近 7 天新项目</button>
+          <label for="radar-q" class="visually-hidden">搜索 GitHub 仓库关键词</label>
+          <input id="radar-q" type="search" placeholder="搜索关键词或 GitHub 语法，如: qwen created:>2026-08-10">
+          <label for="radar-days" class="visually-hidden">时间窗口</label>
+          <select id="radar-days" class="compact-select" aria-label="时间窗口">
+            <option value="7">近 7 天</option>
+            <option value="14">近 14 天</option>
+            <option value="30">近 30 天</option>
+          </select>
+          <label for="radar-sort" class="visually-hidden">排序方式</label>
+          <select id="radar-sort" class="compact-select" aria-label="排序方式">
+            <option value="stars">按 Star</option>
+            <option value="updated">按最近更新</option>
+          </select>
+          <button type="button" id="radar-search" class="primary">搜索</button>
+          <button type="button" id="radar-new" class="secondary">拉取新项目</button>
         </div>
         <div class="quick-tags">
-          <span class="quick-label">试试:</span>
-          <button class="tag" data-q="qwen">qwen</button>
-          <button class="tag" data-q="deepseek">deepseek</button>
-          <button class="tag" data-q="agent">agent</button>
-          <button class="tag" data-q="llm">llm</button>
-          <button class="tag" data-q="MoE">MoE</button>
+          <span class="quick-label">热词:</span>
+          <button type="button" class="tag" data-q="qwen">qwen</button>
+          <button type="button" class="tag" data-q="deepseek">deepseek</button>
+          <button type="button" class="tag" data-q="agent">agent</button>
+          <button type="button" class="tag" data-q="llm">llm</button>
+          <button type="button" class="tag" data-q="MoE">MoE</button>
+          <button type="button" class="tag" data-q="vllm">vllm</button>
         </div>
       </div>
       <div id="radar-list" class="list"></div>
     </section>
 
-    <!-- AI 问答 -->
-    <section id="page-chat" class="page">
-      <div class="page-head"><h2>AI 问答</h2></div>
-      <div id="chat-box" class="chat-box"></div>
+    <!-- 2. AI 问答 -->
+    <section id="page-chat" class="page" aria-label="AI 问答">
+      <div class="page-head chat-head">
+        <div class="page-head-row">
+          <div>
+            <h2>AI 问答</h2>
+            <p class="page-sub">SSE 逐块流式渲染，支持 GFM 表格、代码块一键复制与多轮上下文记忆。</p>
+          </div>
+          <div class="chat-toolbar">
+            <label class="toggle-chip" for="chat-context-toggle" title="开启后携带最近对话作为多轮上下文">
+              <input type="checkbox" id="chat-context-toggle" checked>
+              <span>连续对话</span>
+            </label>
+            <button type="button" id="chat-new-btn" class="mini">✨ 新对话</button>
+            <button type="button" id="chat-clear-btn" class="mini danger-ghost">🗑 清空历史</button>
+          </div>
+        </div>
+      </div>
+      <div id="chat-box" class="chat-box" aria-live="polite"></div>
       <div class="chat-input-bar">
-        <input id="chat-input" placeholder="问点什么…(Enter 发送)">
-        <button id="chat-send" class="primary">发送</button>
+        <label for="chat-input" class="visually-hidden">输入问题</label>
+        <textarea id="chat-input" rows="1" placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <button type="button" id="chat-stop" class="danger" hidden>⏹ 停止</button>
+        <button type="button" id="chat-send" class="primary">发送</button>
       </div>
     </section>
 
-    <!-- 模型情报 -->
-    <section id="page-models" class="page">
-      <div class="page-head"><h2>模型情报 · 传闻核验台</h2></div>
+    <!-- 3. 模型情报与传闻核验台 -->
+    <section id="page-models" class="page" aria-label="模型情报与传闻核验台">
+      <div class="page-head">
+        <h2>模型情报 · 传闻核验台</h2>
+        <p class="page-sub">贴一条 AI 传闻 → 自动查 HuggingFace / GitHub 一手证据 → 输出带置信度与溯源链接的核验报告。</p>
+      </div>
       <div class="verify-bar">
-        <input id="verify-text" placeholder="贴一条 AI 传闻/消息, 自动核验真伪… 如: mistral-large-4 是 1T MoE, 4090 单卡能跑">
-        <button id="verify-btn" class="primary">核验</button>
+        <label for="verify-text" class="visually-hidden">输入要核验的传闻或消息</label>
+        <input id="verify-text" placeholder="贴一条 AI 传闻/消息，自动核验真伪… 如: Mistral Large 4 是 1T MoE，4090 单卡能跑">
+        <button type="button" id="verify-btn" class="primary">开始核验</button>
       </div>
       <div class="quick-tags">
         <span class="quick-label">示例:</span>
-        <button class="tag" data-verify="传闻 Mistral Large 4「Le Chonk」是 1T 参数 MoE, 首发就开源权重, 4090 单卡能跑">Mistral Le Chonk</button>
-        <button class="tag" data-verify="传 DeepSeek 将在本月发布 V4, 把 671B 模型压缩到 7B 本地跑出同等效果">DeepSeek V4 传言</button>
-        <button class="tag" data-verify="qwen2.5-72b 中文能力超过 GPT-4o, 消费级显卡可部署">Qwen2.5 对比</button>
+        <button type="button" class="tag" data-verify="传闻 Mistral Large 4「Le Chonk」是 1T 参数 MoE, 首发就开源权重, 4090 单卡能跑">Mistral Le Chonk</button>
+        <button type="button" class="tag" data-verify="传 DeepSeek 将在本月发布 V4, 把 671B 模型压缩到 7B 本地跑出同等效果">DeepSeek V4 传言</button>
+        <button type="button" class="tag" data-verify="qwen2.5-72b 中文能力超过 GPT-4o, 消费级显卡可部署">Qwen2.5 对比</button>
       </div>
       <div id="verify-result"></div>
-      <div class="sub-title">近 7 天新模型(HuggingFace) <button id="models-refresh" class="mini">刷新</button></div>
+
+      <div class="sub-head-bar">
+        <div class="sub-title" style="margin:0">HuggingFace 模型追踪</div>
+        <div class="sub-actions">
+          <label for="models-q" class="visually-hidden">筛选模型</label>
+          <input id="models-q" type="search" class="inline-search" placeholder="筛选模型名，如 qwen / deepseek…">
+          <button type="button" id="models-refresh" class="mini">刷新</button>
+        </div>
+      </div>
       <div id="models-list" class="list"></div>
-      <div class="sub-title">最近核验记录</div>
+
+      <div class="sub-head-bar">
+        <div class="sub-title" style="margin:0">最近核验记录（点击恢复完整报告）</div>
+        <div class="sub-actions">
+          <label for="verify-hist-q" class="visually-hidden">筛选历史记录</label>
+          <input id="verify-hist-q" type="search" class="inline-search" placeholder="搜索历史核验…">
+        </div>
+      </div>
       <div id="verify-history" class="list"></div>
     </section>
 
-    <!-- 漫展返图流水线 V1 -->
-    <section id="page-pipeline" class="page">
+    <!-- 4. 漫展返图流水线 V1 -->
+    <section id="page-pipeline" class="page" aria-label="漫展返图流水线助手">
       <div class="page-head">
         <h2>📸 漫展返图流水线助手 · 12000×12000 16-bit 六张合一</h2>
-        <p class="card-desc">本地零上传 · 原生 NumPy + tifffile 16-bit/8-bit RGB 无损处理 · 人物分组优先 · 自动生成 Manifest 与 PixelCake 手动圈脸提示</p>
+        <p class="page-sub">本地零上传 · 原生 NumPy + tifffile 16-bit/8-bit RGB 无损处理 · 人物分组优先 · 自动生成 Manifest 与 PixelCake 手动圈脸提示</p>
       </div>
 
       <div class="pipe-toolbar-card">
         <div class="pipe-row">
           <label class="pipe-label" for="pipe-input-dir">输入目录</label>
           <input id="pipe-input-dir" placeholder="包含 Lightroom 导出 TIFF 照片的文件夹路径（支持按人物子文件夹初始分组）">
-          <button id="pipe-pick-in" class="secondary">📂 选择输入目录</button>
-          <button id="pipe-scan-btn" class="primary">🔍 1. 扫描照片</button>
+          <button type="button" id="pipe-pick-in" class="secondary">📂 选择输入目录</button>
+          <button type="button" id="pipe-scan-btn" class="primary">🔍 1. 扫描照片</button>
         </div>
 
         <div class="pipe-row">
           <label class="pipe-label" for="pipe-output-dir">输出目录</label>
           <input id="pipe-output-dir" placeholder="独立的合版输出目录路径（严禁与输入目录重叠，绝不覆盖原图或旧结果）">
-          <button id="pipe-pick-out" class="secondary">📂 选择输出目录</button>
-          <button id="pipe-open-out" class="secondary">🗂 打开输出目录</button>
+          <button type="button" id="pipe-pick-out" class="secondary">📂 选择输出目录</button>
+          <button type="button" id="pipe-open-out" class="secondary">🗂 打开输出目录</button>
         </div>
 
         <div class="pipe-row">
@@ -123,9 +227,9 @@
             <option value="allow_rotation">策略一（默认）：允许少数派方向顺时针旋转 90°，尽量减少合版张数（旋转槽位需在 PixelCake 手动圈脸）</option>
             <option value="no_rotation">策略二：禁止旋转，在同一人物组内按横竖构图分批（不因 90° 旋转额外增加人脸识别风险）</option>
           </select>
-          <button id="pipe-plan-btn" class="primary">📐 2. 生成合成前预览</button>
-          <button id="pipe-merge-btn" class="primary">🚀 3. 确认并执行合版</button>
-          <button id="pipe-export-btn" class="secondary">📋 导出结果与圈脸清单</button>
+          <button type="button" id="pipe-plan-btn" class="primary">📐 2. 生成合成前预览</button>
+          <button type="button" id="pipe-merge-btn" class="primary">🚀 3. 确认并执行合版</button>
+          <button type="button" id="pipe-export-btn" class="secondary">📋 导出结果与圈脸清单</button>
         </div>
       </div>
 
@@ -133,9 +237,10 @@
       <div id="pipe-group-bar" class="pipe-group-bar" hidden>
         <div class="pipe-group-bar-left">
           <span class="sub-title" style="margin:0">👤 人物组管理与顺序微调</span>
+          <label for="pipe-new-group" class="visually-hidden">新人物组名称</label>
           <input id="pipe-new-group" placeholder="新人物组名, 如: 芙莉莲">
-          <button id="pipe-add-group-btn" class="mini">+ 新建人物组</button>
-          <button id="pipe-apply-suggest-btn" class="mini" title="根据文件名前缀自动填充建议分组并由您审核">✨ 采用文件名分组建议</button>
+          <button type="button" id="pipe-add-group-btn" class="mini">+ 新建人物组</button>
+          <button type="button" id="pipe-apply-suggest-btn" class="mini" title="根据文件名前缀自动填充建议分组并由你审核">✨ 采用文件名分组建议</button>
         </div>
         <div id="pipe-scan-summary" class="pipe-summary-badges"></div>
       </div>
@@ -143,72 +248,97 @@
       <div id="pipe-scan-list" class="pipe-section"></div>
       <div id="pipe-plan-view" class="pipe-section"></div>
       <div id="pipe-merge-result" class="pipe-section"></div>
-      <div id="pipe-manifest-modal" class="pipe-modal" hidden>
-        <div class="pipe-modal-box">
-          <div class="pipe-modal-head">
-            <strong id="pipe-modal-title">Manifest 详情</strong>
-            <div>
-              <button id="pipe-modal-copy" class="mini primary">📋 复制内容</button>
-              <button id="pipe-modal-close" class="mini">✕ 关闭</button>
-            </div>
-          </div>
-          <pre id="pipe-modal-body" class="pipe-modal-pre"></pre>
-        </div>
-      </div>
     </section>
 
-    <!-- 设置 -->
-    <section id="page-settings" class="page">
-      <div class="page-head"><h2>设置</h2></div>
-
-      <div class="settings-card">
-        <div class="card-title">🎭 演示模式</div>
-        <p class="card-desc">一键载入内置精选情报(5 条资讯 + 2 份核验报告 + 3 轮问答), 现场无 Key、断网也能完整演示。</p>
-        <div class="btn-row">
-          <button id="demo-load-btn" class="primary">加载演示数据</button>
-          <button id="demo-clear-btn">退出演示并清空</button>
-        </div>
-        <div class="key-hint" id="demo-hint"></div>
+    <!-- 5. 设置 -->
+    <section id="page-settings" class="page" aria-label="设置">
+      <div class="page-head">
+        <h2>设置</h2>
+        <p class="page-sub">配置外观主题、演示模式、多模型供应商、网络代理与脱敏运行诊断。配置以 600 权限仅存本地。</p>
       </div>
 
-      <div class="settings-card">
-        <div class="card-title">🌐 网络代理</div>
-        <label>代理地址(留空 = 自动)</label>
-        <input id="proxy-input" placeholder="如 http://127.0.0.1:7890 , 留空自动探测">
-        <p class="card-desc">自动模式依次尝试: 环境变量 HTTPS_PROXY → 本机 7890 → 直连。代理不通会自动无缝降级为直连, 不会报错。</p>
-        <div class="btn-row">
-          <button id="proxy-save" class="primary">保存代理设置</button>
+      <div class="settings-grid">
+        <div class="settings-card">
+          <div class="card-title">🤖 模型供应商</div>
+          <label for="preset-select">快速预设</label>
+          <div class="preset-bar">
+            <select id="preset-select">
+              <option value="deepseek">DeepSeek</option>
+              <option value="qwen">阿里百炼 Qwen</option>
+              <option value="openai">OpenAI</option>
+              <option value="kimi">Kimi</option>
+              <option value="glm">智谱 GLM</option>
+              <option value="ollama">Ollama 本地</option>
+              <option value="openrouter">OpenRouter</option>
+            </select>
+            <button type="button" id="preset-apply" class="mini">填入预设</button>
+          </div>
+          <label for="p-name">供应商名称</label>
+          <input id="p-name" placeholder="如: deepseek">
+          <label for="p-base">Base URL</label>
+          <input id="p-base" placeholder="https://api.deepseek.com">
+          <label for="p-key">API Key（编辑已有供应商时留空将保留原 Key）</label>
+          <input id="p-key" type="password" autocomplete="off" placeholder="sk-...">
+          <label for="p-model">模型</label>
+          <input id="p-model" placeholder="deepseek-chat">
+          <div class="key-hint" id="p-hint"></div>
+          <div class="btn-row">
+            <button type="button" id="p-test">测试连接</button>
+            <button type="button" id="p-save" class="primary">保存并设为当前</button>
+          </div>
         </div>
-        <div class="key-hint" id="proxy-hint"></div>
-      </div>
 
-      <div class="settings-card">
-        <div class="card-title">🤖 模型供应商</div>
-        <label>预设(点击填入)</label>
-        <div class="preset-bar">
-          <select id="preset-select">
-            <option value="deepseek">DeepSeek</option>
-            <option value="qwen">阿里百炼 Qwen</option>
-            <option value="openai">OpenAI</option>
-            <option value="kimi">Kimi</option>
-            <option value="glm">智谱 GLM</option>
-            <option value="ollama">Ollama 本地</option>
-            <option value="openrouter">OpenRouter</option>
-          </select>
-          <button id="preset-apply" class="mini">填入</button>
-        </div>
-        <label>供应商名称</label>
-        <input id="p-name" placeholder="如: deepseek">
-        <label>Base URL</label>
-        <input id="p-base" placeholder="https://api.deepseek.com">
-        <label>API Key</label>
-        <input id="p-key" type="password" placeholder="sk-...">
-        <label>模型</label>
-        <input id="p-model" placeholder="deepseek-v4-flash">
-        <div class="key-hint" id="p-hint"></div>
-        <div class="btn-row">
-          <button id="p-test">测试连接</button>
-          <button id="p-save" class="primary">保存并设为当前</button>
+        <div class="settings-col">
+          <div class="settings-card">
+            <div class="card-title">🎨 外观主题</div>
+            <p class="card-desc">默认支持浅色与深色两套配色，随系统自动切换或手动固定。</p>
+            <div class="theme-radio-group" role="radiogroup" aria-label="外观主题选择">
+              <label class="theme-option">
+                <input type="radio" name="theme-mode" value="system">
+                <span id="theme-opt-system-text">跟随系统</span>
+              </label>
+              <label class="theme-option">
+                <input type="radio" name="theme-mode" value="light">
+                <span>☀️ 浅色</span>
+              </label>
+              <label class="theme-option">
+                <input type="radio" name="theme-mode" value="dark">
+                <span>🌙 深色</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="card-title">🎭 演示模式</div>
+            <p class="card-desc">一键载入内置精选情报（5 条资讯 + 6 个模型 + 2 份核验报告 + 3 轮问答），无 Key、断网也能完整路演。</p>
+            <div class="btn-row">
+              <button type="button" id="demo-load-btn" class="primary">加载演示数据</button>
+              <button type="button" id="demo-clear-btn">退出演示并清空</button>
+            </div>
+            <div class="key-hint" id="demo-hint"></div>
+          </div>
+
+          <div class="settings-card">
+            <div class="card-title">🌐 网络代理与 GitHub 令牌</div>
+            <label for="proxy-input">代理地址（留空 = 自动探测）</label>
+            <input id="proxy-input" placeholder="如 http://127.0.0.1:7890 ，留空自动探测并支持直连回退">
+            <p class="card-desc">自动链路：配置 → 环境变量 → 探测 127.0.0.1:7890 → 直连。代理挂掉自动回退直连。</p>
+            <label for="gh-token-input">GitHub Token（可选，将搜索限额从 10/min 提升至 30/min）</label>
+            <input id="gh-token-input" type="password" autocomplete="off" placeholder="ghp_...（留空保持现状）">
+            <div class="btn-row">
+              <button type="button" id="proxy-save" class="primary">保存网络设置</button>
+            </div>
+            <div class="key-hint" id="proxy-hint"></div>
+          </div>
+
+          <div class="settings-card">
+            <div class="card-title">🩺 运行诊断</div>
+            <p class="card-desc">一键复制脱敏后的运行环境、网络模式、服务状态与历史统计（绝不含任何 API Key）。</p>
+            <div class="btn-row">
+              <button type="button" id="diag-copy-btn">📋 复制诊断报告</button>
+            </div>
+            <div class="key-hint" id="diag-hint"></div>
+          </div>
         </div>
       </div>
 
@@ -218,7 +348,40 @@
   </main>
 </div>
 
-<div id="toast-box" class="toast-box"></div>
+<!-- 原生模态对话框: Manifest / 导出清单详情 -->
+<dialog id="pipe-manifest-modal" class="app-dialog" closedby="any" aria-labelledby="pipe-modal-title">
+  <div class="pipe-modal-box">
+    <div class="pipe-modal-head">
+      <h2 id="pipe-modal-title" class="dialog-title">Manifest 详情</h2>
+      <div class="dialog-actions">
+        <button type="button" id="pipe-modal-copy" class="mini primary">📋 复制内容</button>
+        <button type="button" id="pipe-modal-close" class="mini">✕ 关闭</button>
+      </div>
+    </div>
+    <pre id="pipe-modal-body" class="pipe-modal-pre"></pre>
+  </div>
+</dialog>
+
+<!-- 原生模态对话框: 快捷键速查 -->
+<dialog id="shortcuts-modal" class="app-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-modal-title">
+  <div class="pipe-modal-box">
+    <div class="pipe-modal-head">
+      <h2 id="shortcuts-modal-title" class="dialog-title">⌨️ 快捷键速查</h2>
+      <div class="dialog-actions">
+        <button type="button" id="shortcuts-modal-close" class="mini">✕ 关闭</button>
+      </div>
+    </div>
+    <div class="shortcuts-body">
+      <div class="shortcut-row"><span>切换模块（雷达 / 问答 / 情报 / 返图 / 设置）</span><span><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>1</kbd>…<kbd>5</kbd></span></div>
+      <div class="shortcut-row"><span>聚焦当前页面搜索框或聊天输入</span><span><kbd>⌘</kbd>/<kbd>Ctrl</kbd> + <kbd>K</kbd></span></div>
+      <div class="shortcut-row"><span>聊天发送 / 换行</span><span><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></span></div>
+      <div class="shortcut-row"><span>打开快捷键说明</span><span><kbd>?</kbd></span></div>
+      <div class="shortcut-row"><span>关闭当前弹窗</span><span><kbd>Esc</kbd> 或点击外部</span></div>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast-box" class="toast-box" aria-live="polite" aria-atomic="false"></div>
 <script src="app.js"></script>
 </body>
 </html>

@@ -30,12 +30,12 @@ class TrayHandler(NSObject):
         menu.addItem_(quit_item)
         self.status_item.setMenu_(menu)
 
-    @objc.python_method
     def showClicked_(self, sender):
+        """ObjC NSMenuItem action selector: 不能加 @objc.python_method, 否则 ObjC 运行时找不到。"""
         if self.on_show:
             self.on_show()
 
-    @objc.python_method
     def quitClicked_(self, sender):
+        """ObjC NSMenuItem action selector。"""
         if self.on_quit:
             self.on_quit()

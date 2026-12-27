@@ -86,19 +86,74 @@ def db_add(kind, query, result, tag=""):
     return _with_retry(_do, default=False)
 
 
-def db_query(kind, limit=10):
+def db_query(kind, limit=10, q=""):
+    kw = (q or "").strip().lower()
+
     def _do():
         with _lock:
             c = _conn()
             try:
-                rows = c.execute(
-                    "SELECT query, result, created_at, COALESCE(tag,'') FROM history WHERE kind=? "
-                    "ORDER BY id DESC LIMIT ?", (kind, limit)).fetchall()
+                if kw:
+                    like = f"%{kw}%"
+                    rows = c.execute(
+                        "SELECT id, query, result, created_at, COALESCE(tag,'') FROM history "
+                        "WHERE kind=? AND (LOWER(COALESCE(query,'')) LIKE ? OR LOWER(COALESCE(result,'')) LIKE ?) "
+                        "ORDER BY id DESC LIMIT ?",
+                        (kind, like, like, limit),
+                    ).fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT id, query, result, created_at, COALESCE(tag,'') FROM history WHERE kind=? "
+                        "ORDER BY id DESC LIMIT ?",
+                        (kind, limit),
+                    ).fetchall()
             finally:
                 c.close()
-        return [{"query": q, "result": r, "time": t, "tag": g} for q, r, t, g in rows]
+        return [{"id": rid, "query": qry, "result": res, "time": ts, "tag": g}
+                for rid, qry, res, ts, g in rows]
 
     return _with_retry(_do, default=[])
+
+
+def db_delete_by_id(row_id):
+    """按 ID 删除单条历史记录, 返回删除行数(0 或 1)。"""
+    try:
+        rid = int(row_id)
+    except (TypeError, ValueError):
+        return 0
+
+    def _do():
+        with _lock:
+            c = _conn()
+            try:
+                cur = c.execute("DELETE FROM history WHERE id=?", (rid,))
+                c.commit()
+                return cur.rowcount
+            finally:
+                c.close()
+
+    return _with_retry(_do, default=0)
+
+
+def db_clear_kind(kind, tag=None):
+    """清空指定类型的历史记录(可选按 tag 过滤), 返回删除行数。"""
+    if not kind:
+        return 0
+
+    def _do():
+        with _lock:
+            c = _conn()
+            try:
+                if tag is not None:
+                    cur = c.execute("DELETE FROM history WHERE kind=? AND COALESCE(tag,'')=?", (kind, tag))
+                else:
+                    cur = c.execute("DELETE FROM history WHERE kind=?", (kind,))
+                c.commit()
+                return cur.rowcount
+            finally:
+                c.close()
+
+    return _with_retry(_do, default=0)
 
 
 def db_delete_tag(tag):

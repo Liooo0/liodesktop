@@ -29,31 +29,43 @@ class ModelRadar(Adapter):
 
     def health(self) -> bool:
         try:
-            with self.http.open("https://huggingface.co/api/models?limit=1", timeout=8) as r:
+            with self.http.open("https://huggingface.co/api/models?limit=1", timeout=4) as r:
                 return r.status == 200
         except Exception:
             return False
 
-    def recent_models(self, limit=15, days=7):
-        """近 N 天更新的模型(按最后修改排序)"""
+    def recent_models(self, limit=15, days=7, search=""):
+        """近 N 天更新的模型(支持可选关键词筛选, 按最后修改排序)"""
+        limit = max(1, min(int(limit or 15), 30))
+        days = max(1, min(int(days or 7), 90))
         since = datetime.date.today() - datetime.timedelta(days=days)
-        url = ("https://huggingface.co/api/models?sort=lastModified&direction=-1"
-               f"&limit={limit * 3}")
+        q = (search or "").strip()
+        if q:
+            url = ("https://huggingface.co/api/models?search=" +
+                   urllib.parse.quote(q) + f"&sort=downloads&direction=-1&limit={limit * 2}")
+        else:
+            url = ("https://huggingface.co/api/models?sort=lastModified&direction=-1"
+                   f"&limit={limit * 3}")
         try:
-            items = self.http.get_json(url, timeout=20)
+            items = self.http.get_json(url, timeout=20, headers={"User-Agent": "LioDesktop/0.3"})
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise RuntimeError("limit: HuggingFace API 触发限流, 请稍后再试") from e
+            raise RuntimeError(f"service: HuggingFace API 返回 HTTP {e.code}") from e
         except Exception as e:
-            raise RuntimeError(f"hf_recent: {e}") from e
+            raise RuntimeError(f"network: hf_recent 失败 ({e})") from e
         out = []
         for it in items:
             mod = (it.get("lastModified") or "")[:10]
-            try:
-                mod_date = datetime.date.fromisoformat(mod)
-            except Exception:
-                continue
-            if mod_date < since:
-                continue
+            if not q:
+                try:
+                    mod_date = datetime.date.fromisoformat(mod)
+                except Exception:
+                    continue
+                if mod_date < since:
+                    continue
             tags = it.get("tags", [])
-            size = next((t for t in tags if re.fullmatch(r"\d+[MBK]?", t)), "")
+            size = next((t for t in tags if re.fullmatch(r"\d+(?:\.\d+)?[TMBK]", t, re.IGNORECASE)), "")
             out.append({
                 "id": it.get("id", ""),
                 "downloads": it.get("downloads", 0),
@@ -62,7 +74,8 @@ class ModelRadar(Adapter):
                 "modified": mod,
                 "url": f"https://huggingface.co/{it.get('id', '')}",
                 "pipeline": next((t for t in tags if t.startswith(("text-generation", "text-to-speech",
-                                                                  "image", "audio", "automatic"))), ""),
+                                                                  "image", "audio", "automatic",
+                                                                  "feature-extraction", "video"))), ""),
             })
             if len(out) >= limit:
                 break
@@ -101,19 +114,40 @@ class ModelRadar(Adapter):
         }
 
     def extract_model_names(self, text):
-        """从消息文本提取候选模型名(如 qwen3.8-27b / deepseek-v4 / llama-4-27b)"""
-        pats = [
-            r"[a-z][a-z0-9-]*(?:-\d+(?:\.\d+)?(?:[a-z-]+\d*[bBmM]?)?)",
-            r"qwen[0-9.]*-[0-9]+[a-z]*\d*[bB]",
-        ]
-        names = set()
-        for pat in pats:
-            for m in re.finditer(pat, text.lower()):
-                s = m.group(0)
-                if any(k in s for k in ("qwen", "deepseek", "llama", "gemma", "mistral", "gpt", "claude",
-                                        "glm", "kimi", "yi", "phi", "olmo", "minicpm", "ernie", "doubao")):
-                    names.add(s)
-        return list(names)[:3]
+        """从消息文本提取候选模型名(兼容连字符与空格写法, 如 Mistral Large 4 / DeepSeek R1 / Qwen2.5-72B / Gemini 2.5 Pro)。"""
+        low = (text or "").lower()
+        families = (
+            "qwen", "deepseek", "llama", "gemma", "mistral", "gpt", "claude",
+            "gemini", "grok", "glm", "kimi", "yi", "phi", "olmo", "minicpm",
+            "minimax", "hunyuan", "ernie", "doubao", "internlm", "baichuan",
+            "command-r", "mixtral", "flux", "wan", "sdxl",
+        )
+        family_alt = "|".join(re.escape(f) for f in families)
+        # 1. 带系列前缀的写法: 支持空格/连字符, 可带版本/尺寸/后缀 (如 "mistral large 4", "deepseek-v3.2", "qwen2.5-72b-instruct")
+        pat_family = re.compile(
+            rf"\b(?:{family_alt})"
+            rf"(?:(?:\s*[-./]?\s*(?:\d+(?:\.\d+)?[bmt]\b|v?\d+(?:\.\d+)*|r\d+(?:\.\d+)*|m\d+|large|small|medium|mini|nano|flash|pro|ultra|max|plus|turbo|opus|sonnet|haiku|scout|maverick|coder|vl|omni|instruct|base|chat|thinking|reasoner|preview))+)",
+            re.IGNORECASE,
+        )
+        # 2. OpenAI o-series (o1 / o3 / o3-mini / o4-mini)
+        pat_o = re.compile(r"\b(o[1-9](?:[- ](?:mini|pro|preview))?)\b", re.IGNORECASE)
+
+        found = []
+        seen = set()
+
+        def _add(raw_hit: str):
+            norm = re.sub(r"[\s_]+", "-", raw_hit.strip().lower())
+            norm = re.sub(r"-{2,}", "-", norm).strip("-")
+            if len(norm) < 2 or norm in seen:
+                return
+            seen.add(norm)
+            found.append(norm)
+
+        for m in pat_family.finditer(low):
+            _add(m.group(0))
+        for m in pat_o.finditer(low):
+            _add(m.group(1))
+        return found[:3]
 
     def collect_evidence(self, names, github_radar):
         """对每个候选模型名收集一手证据。
